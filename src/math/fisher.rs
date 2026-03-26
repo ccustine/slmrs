@@ -1,1 +1,225 @@
-// TODO: Port from Python math/fisher.py
+//! Fisher-Rao geodesic metric with Bayesian variance update.
+//!
+//! Information-geometric similarity on the statistical manifold of diagonal
+//! Gaussians. Two embeddings with the same mean but different uncertainty
+//! have zero cosine distance but nonzero Fisher distance.
+//!
+//! Geodesic distance (Atkinson & Mitchell 1981, Pinele et al. 2020):
+//!
+//!   Univariate component i:
+//!     delta_i = ((mu1_i - mu2_i)^2 + 2*(sigma1_i - sigma2_i)^2)
+//!              / (4 * sigma1_i * sigma2_i)
+//!     d_i     = sqrt(2) * arccosh(1 + delta_i)
+//!
+//!   Diagonal multivariate (product-manifold decomposition):
+//!     d_FR(p, q) = sqrt( sum_i  d_i^2 )
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const VARIANCE_FLOOR: f64 = 0.05;
+const VARIANCE_CEIL: f64 = 2.0;
+const DEFAULT_TEMPERATURE: f64 = 15.0;
+const SMALL_DELTA_THRESHOLD: f64 = 1e-7;
+
+// ---------------------------------------------------------------------------
+// FisherRaoMetric
+// ---------------------------------------------------------------------------
+
+/// Fisher-Rao geodesic metric with Bayesian variance tracking.
+///
+/// Each fact is modelled as a diagonal Gaussian N(mu, diag(sigma^2)).
+/// Distance is the Fisher-Rao geodesic on this statistical manifold.
+pub struct FisherRaoMetric {
+    pub temperature: f64,
+}
+
+impl FisherRaoMetric {
+    /// Create a new metric with the given temperature for the similarity kernel.
+    pub fn new(temperature: f64) -> Self {
+        assert!(temperature > 0.0, "temperature must be positive");
+        Self { temperature }
+    }
+
+    /// Create a metric with the default temperature (15.0).
+    pub fn default_temperature() -> Self {
+        Self::new(DEFAULT_TEMPERATURE)
+    }
+
+    /// Exact Fisher-Rao geodesic distance between diagonal Gaussians.
+    ///
+    /// Uses Atkinson & Mitchell (1981) per-component closed form with
+    /// Pinele et al. (2020) product-manifold decomposition.
+    pub fn distance(
+        &self,
+        mu1: &[f64],
+        var1: &[f64],
+        mu2: &[f64],
+        var2: &[f64],
+    ) -> f64 {
+        debug_assert_eq!(mu1.len(), mu2.len(), "mean length mismatch");
+        debug_assert_eq!(var1.len(), var2.len(), "variance length mismatch");
+        debug_assert_eq!(mu1.len(), var1.len(), "mean/variance length mismatch");
+
+        let mut total_dist_sq = 0.0;
+
+        for i in 0..mu1.len() {
+            let mu_diff_sq = (mu1[i] - mu2[i]) * (mu1[i] - mu2[i]);
+            let sig_diff_sq = (var1[i] - var2[i]) * (var1[i] - var2[i]);
+            let product = var1[i] * var2[i];
+            debug_assert!(product > 0.0, "variance must be strictly positive");
+
+            let delta = (mu_diff_sq + 2.0 * sig_diff_sq) / (4.0 * product);
+
+            // Per-component squared distance: 2 * arccosh(1 + delta)^2
+            let acosh_val = stable_arccosh_1p(delta);
+            total_dist_sq += 2.0 * acosh_val * acosh_val;
+        }
+
+        if total_dist_sq < 0.0 {
+            0.0
+        } else {
+            total_dist_sq.sqrt()
+        }
+    }
+
+    /// Convert Fisher-Rao distance to similarity in [0, 1].
+    ///
+    /// sim = exp(-distance / temperature)
+    pub fn similarity(
+        &self,
+        mu1: &[f64],
+        var1: &[f64],
+        mu2: &[f64],
+        var2: &[f64],
+    ) -> f64 {
+        let d = self.distance(mu1, var1, mu2, var2);
+        (-d / self.temperature).exp()
+    }
+
+    /// Bayesian precision-additive variance update (in-place).
+    ///
+    /// Each observation tightens the posterior variance:
+    ///   1/new_var_i = 1/old_var_i + 1/obs_var_i
+    ///
+    /// After k observations with identical variance sigma^2:
+    ///   var_k = sigma^2 / k
+    pub fn bayesian_update(
+        mean: &mut [f64],
+        variance: &mut [f64],
+        obs_mean: &[f64],
+        obs_variance: &[f64],
+    ) {
+        debug_assert_eq!(variance.len(), obs_variance.len(), "variance length mismatch");
+        // mean is not modified in the Python version's bayesian_update,
+        // but we accept it here for the API contract.
+        let _ = mean;
+        let _ = obs_mean;
+
+        for i in 0..variance.len() {
+            // Clamp inputs to valid range before update
+            let old = variance[i].clamp(VARIANCE_FLOOR, VARIANCE_CEIL);
+            let obs = obs_variance[i].clamp(VARIANCE_FLOOR, VARIANCE_CEIL);
+
+            // Precision-additive update: 1/new = 1/old + 1/obs
+            let new_precision = (1.0 / old) + (1.0 / obs);
+            let new_var = 1.0 / new_precision;
+
+            variance[i] = new_var.clamp(VARIANCE_FLOOR, VARIANCE_CEIL);
+        }
+    }
+
+    /// Compute data-driven temperature from corpus distance statistics.
+    ///
+    /// Uses the mean of the provided distances to scale the base temperature.
+    /// Formula: T = base_T * (1 + avg_distance) / 2
+    pub fn adaptive_temperature(corpus_distances: &[f64]) -> f64 {
+        if corpus_distances.is_empty() {
+            return DEFAULT_TEMPERATURE;
+        }
+
+        let sum: f64 = corpus_distances.iter().sum();
+        let avg = sum / corpus_distances.len() as f64;
+
+        let adapted = DEFAULT_TEMPERATURE * (1.0 + avg) / 2.0;
+        adapted.max(0.1) // floor to prevent division issues
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Numerically stable arccosh
+// ---------------------------------------------------------------------------
+
+/// Numerically stable arccosh(1 + x).
+///
+/// For small x, uses Taylor expansion to avoid catastrophic cancellation:
+///   arccosh(1+x) ~ sqrt(2x) * (1 - x/12)
+///
+/// For larger x, uses the identity:
+///   arccosh(1+x) = ln(1 + x + sqrt(x*(x+2)))
+#[inline]
+fn stable_arccosh_1p(x: f64) -> f64 {
+    let x = x.max(0.0);
+
+    if x < SMALL_DELTA_THRESHOLD {
+        // Taylor expansion for small x
+        (2.0 * x).sqrt() * (1.0 - x / 12.0)
+    } else {
+        // log1p form: ln(1 + x + sqrt(x*(x+2)))
+        (x + (x * (x + 2.0)).sqrt()).ln_1p()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_zero_distance_identical() {
+        let m = FisherRaoMetric::new(15.0);
+        let mu = vec![0.5, -0.3, 0.1];
+        let var = vec![1.0, 1.0, 1.0];
+        let d = m.distance(&mu, &var, &mu, &var);
+        assert!(d.abs() < 1e-12, "identical distributions should have zero distance");
+    }
+
+    #[test]
+    fn test_similarity_range() {
+        let m = FisherRaoMetric::new(15.0);
+        let mu1 = vec![1.0, 0.0, 0.0];
+        let var1 = vec![1.0, 1.0, 1.0];
+        let mu2 = vec![0.0, 1.0, 0.0];
+        let var2 = vec![1.0, 1.0, 1.0];
+        let s = m.similarity(&mu1, &var1, &mu2, &var2);
+        assert!(s >= 0.0 && s <= 1.0, "similarity should be in [0,1]");
+    }
+
+    #[test]
+    fn test_bayesian_update_shrinks_variance() {
+        let mut mean = vec![0.5, 0.5];
+        let mut var = vec![1.0, 1.0];
+        let obs_mean = vec![0.5, 0.5];
+        let obs_var = vec![1.0, 1.0];
+        FisherRaoMetric::bayesian_update(&mut mean, &mut var, &obs_mean, &obs_var);
+        // After one observation with same variance: new_var = 1/(1/1 + 1/1) = 0.5
+        assert!((var[0] - 0.5).abs() < 1e-10);
+        assert!((var[1] - 0.5).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_stable_arccosh_small() {
+        // arccosh(1 + 1e-10) should be close to sqrt(2e-10)
+        let val = stable_arccosh_1p(1e-10);
+        let expected = (2e-10_f64).sqrt();
+        assert!((val - expected).abs() / expected < 1e-4);
+    }
+
+    #[test]
+    fn test_stable_arccosh_large() {
+        // arccosh(1 + 1.0) = arccosh(2.0) = ln(2 + sqrt(3))
+        let val = stable_arccosh_1p(1.0);
+        let expected = 2.0_f64.acosh();
+        assert!((val - expected).abs() < 1e-12);
+    }
+}
