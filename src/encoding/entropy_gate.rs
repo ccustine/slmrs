@@ -17,12 +17,13 @@ const LOW_INFO_PATTERNS: &[&str] = &[
 
 /// Entropy gate for filtering low-information content.
 pub struct EntropyGate {
-    similarity_threshold: f64,
+    // TODO: Used for embedding-based similarity dedup in Mode B/C
+    _similarity_threshold: f64,
 }
 
 impl EntropyGate {
     pub fn new(similarity_threshold: f64) -> Self {
-        Self { similarity_threshold }
+        Self { _similarity_threshold: similarity_threshold }
     }
 
     /// Return `true` if content has enough information to store.
