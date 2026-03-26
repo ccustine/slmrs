@@ -325,6 +325,22 @@ pub struct MemoryRecord {
     pub metadata: HashMap<String, serde_json::Value>,
 }
 
+impl Default for MemoryRecord {
+    fn default() -> Self {
+        Self {
+            memory_id: new_id(),
+            profile_id: "default".into(),
+            content: String::new(),
+            session_id: String::new(),
+            speaker: String::new(),
+            role: String::new(),
+            session_date: None,
+            created_at: now_iso(),
+            metadata: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AtomicFact {
     #[serde(default = "new_id")]

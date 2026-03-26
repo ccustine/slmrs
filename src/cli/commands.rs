@@ -41,10 +41,26 @@ impl CmdCtx {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option<f64>, _session_id: Option<&str>) -> Result<()> {
-    use crate::models::{new_id, now_iso, AtomicFact, FactType, MemoryLifecycle, SignalType};
+    use crate::models::{new_id, now_iso, AtomicFact, FactType, MemoryLifecycle, MemoryRecord, SignalType};
 
     let fact_id = new_id();
     let memory_id = new_id();
+    let session_id = _session_id.unwrap_or("").to_string();
+
+    // Insert parent memory record first (FK constraint)
+    let memory = MemoryRecord {
+        memory_id: memory_id.clone(),
+        profile_id: ctx.profile_id.clone(),
+        content: content.to_string(),
+        session_id: session_id.clone(),
+        speaker: String::new(),
+        role: "user".into(),
+        session_date: None,
+        created_at: now_iso(),
+        metadata: Default::default(),
+    };
+    ctx.db.store_memory(&memory)?;
+
     let fact = AtomicFact {
         fact_id: fact_id.clone(),
         memory_id,
@@ -62,7 +78,7 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
         evidence_count: 1,
         access_count: 0,
         source_turn_ids: Vec::new(),
-        session_id: _session_id.unwrap_or("").to_string(),
+        session_id: session_id.clone(),
         embedding: None,
         fisher_mean: None,
         fisher_variance: None,

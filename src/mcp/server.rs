@@ -116,9 +116,23 @@ impl SlmrsServer {
     #[tool(description = "Store content to memory with intelligent indexing")]
     fn remember(&self, Parameters(p): Parameters<RememberParams>) -> String {
         let result = self.with_engine(|engine| {
+            let memory_id = new_id();
+
+            // Insert parent memory record first (FK constraint)
+            let memory = MemoryRecord {
+                memory_id: memory_id.clone(),
+                profile_id: engine.profile_id.clone(),
+                content: p.content.clone(),
+                session_id: p.session_id.clone(),
+                role: "user".into(),
+                created_at: now_iso(),
+                ..Default::default()
+            };
+            engine.db.store_memory(&memory).map_err(|e| e.to_string())?;
+
             let fact = AtomicFact {
                 fact_id: new_id(),
-                memory_id: new_id(),
+                memory_id,
                 profile_id: engine.profile_id.clone(),
                 content: p.content.clone(),
                 fact_type: FactType::Semantic,
@@ -956,10 +970,21 @@ impl SlmrsServer {
                 }));
             }
 
-            // Store as an observation
+            // Store as an observation - parent memory record first (FK)
+            let memory_id = new_id();
+            let memory = MemoryRecord {
+                memory_id: memory_id.clone(),
+                profile_id: engine.profile_id.clone(),
+                content: p.content.clone(),
+                role: "assistant".into(),
+                created_at: now_iso(),
+                ..Default::default()
+            };
+            engine.db.store_memory(&memory).map_err(|e| e.to_string())?;
+
             let fact = AtomicFact {
                 fact_id: new_id(),
-                memory_id: new_id(),
+                memory_id,
                 profile_id: engine.profile_id.clone(),
                 content: p.content.clone(),
                 fact_type: FactType::Episodic,
