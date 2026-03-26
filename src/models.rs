@@ -373,6 +373,39 @@ pub struct AtomicFact {
     pub created_at: String,
 }
 
+impl Default for AtomicFact {
+    fn default() -> Self {
+        Self {
+            fact_id: new_id(),
+            memory_id: String::new(),
+            profile_id: "default".into(),
+            content: String::new(),
+            fact_type: FactType::default(),
+            entities: Vec::new(),
+            canonical_entities: Vec::new(),
+            observation_date: None,
+            referenced_date: None,
+            interval_start: None,
+            interval_end: None,
+            confidence: 1.0,
+            importance: 0.5,
+            evidence_count: 1,
+            access_count: 0,
+            source_turn_ids: Vec::new(),
+            session_id: String::new(),
+            embedding: None,
+            fisher_mean: None,
+            fisher_variance: None,
+            lifecycle: MemoryLifecycle::default(),
+            langevin_position: None,
+            emotional_valence: 0.0,
+            emotional_arousal: 0.0,
+            signal_type: SignalType::default(),
+            created_at: now_iso(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonicalEntity {
     #[serde(default = "new_id")]

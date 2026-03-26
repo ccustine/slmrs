@@ -1,3 +1,83 @@
+//! SuperLocalMemory V3 - Binary entry point.
+//!
+//! Parses CLI args with clap and dispatches to command handlers.
+
+use clap::Parser;
+use std::process;
+
+use slmrs::cli::app::{Command, SlmCli};
+use slmrs::cli::commands::{self, CmdCtx};
+
 fn main() {
-    println!("Hello, world!");
+    let cli = SlmCli::parse();
+
+    // MCP subcommand delegates to the MCP server module (separate codepath)
+    if matches!(cli.command, Command::Mcp) {
+        eprintln!("MCP server not yet implemented in slmrs.");
+        process::exit(1);
+    }
+
+    // Build shared context (loads config, opens DB)
+    let mut ctx = match CmdCtx::new(cli.profile.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            if cli.json {
+                slmrs::cli::output::json_error("init", "INIT_ERROR", &e.to_string());
+            } else {
+                eprintln!("Error: {}", e);
+            }
+            process::exit(1);
+        }
+    };
+    ctx.json = cli.json;
+
+    let result = match cli.command {
+        Command::Remember {
+            ref content,
+            ref tags,
+            importance,
+            ref session_id,
+        } => commands::cmd_remember(&ctx, content, tags, importance, session_id.as_deref()),
+
+        Command::Recall { ref query, limit } => commands::cmd_recall(&ctx, query, limit),
+
+        Command::Search { ref query, limit } => commands::cmd_search(&ctx, query, limit),
+
+        Command::Status => commands::cmd_status(&ctx),
+
+        Command::Mode {
+            ref action,
+            ref value,
+        } => commands::cmd_mode(&ctx, action.as_deref(), value.as_deref()),
+
+        Command::Profile {
+            ref action,
+            ref name,
+        } => commands::cmd_profile(&ctx, action, name.as_deref()),
+
+        Command::Health => commands::cmd_health(&ctx),
+
+        Command::Version => commands::cmd_version(&ctx),
+
+        Command::Export => commands::cmd_export(&ctx),
+
+        Command::Compact { dry_run } => commands::cmd_compact(&ctx, dry_run),
+
+        Command::List { limit } => commands::cmd_list(&ctx, limit),
+
+        Command::Delete { ref fact_id, yes } => commands::cmd_delete(&ctx, fact_id, yes),
+
+        Command::Trace { ref query } => commands::cmd_trace(&ctx, query),
+
+        Command::Mcp => unreachable!(), // handled above
+    };
+
+    if let Err(e) = result {
+        if cli.json {
+            slmrs::cli::output::json_error("error", "COMMAND_ERROR", &e.to_string());
+        } else {
+            eprintln!("Error: {:#}", e);
+        }
+        process::exit(1);
+    }
 }
