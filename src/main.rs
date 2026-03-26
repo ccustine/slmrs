@@ -13,8 +13,12 @@ fn main() {
 
     // MCP subcommand delegates to the MCP server module (separate codepath)
     if matches!(cli.command, Command::Mcp) {
-        eprintln!("MCP server not yet implemented in slmrs.");
-        process::exit(1);
+        let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+        if let Err(e) = rt.block_on(slmrs::mcp::server::run_stdio()) {
+            eprintln!("MCP server error: {:#}", e);
+            process::exit(1);
+        }
+        return;
     }
 
     // Build shared context (loads config, opens DB)
