@@ -1,1 +1,9 @@
-// TODO: Wave 2 - retrieval engine
+pub mod strategy;
+pub mod semantic_channel;
+pub mod bm25_channel;
+pub mod entity_channel;
+pub mod temporal_channel;
+pub mod fusion;
+pub mod bridge_discovery;
+pub mod reranker;
+pub mod engine;

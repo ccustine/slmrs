@@ -1,0 +1,270 @@
+//! Retrieval Engine - 4-Channel Orchestrator
+//!
+//! 4 channels -> single RRF fusion -> optional cross-encoder rerank.
+//! Channels: semantic, BM25, entity_graph, temporal.
+
+use std::collections::HashMap;
+
+use crate::config::RetrievalConfig;
+use crate::models::{AtomicFact, Mode, RecallResponse, RetrievalResult};
+use crate::retrieval::bm25_channel::Bm25Channel;
+use crate::retrieval::bridge_discovery::BridgeDiscovery;
+use crate::retrieval::entity_channel::EntityGraphChannel;
+use crate::retrieval::fusion::{weighted_rrf, FusionResult};
+use crate::retrieval::semantic_channel::SemanticChannel;
+use crate::retrieval::strategy::{QueryStrategy, QueryStrategyClassifier};
+use crate::retrieval::temporal_channel::TemporalChannel;
+
+// ---------------------------------------------------------------------------
+// RetrievalEngine
+// ---------------------------------------------------------------------------
+
+/// Full retrieval pipeline: strategy -> channels -> RRF -> rerank.
+///
+/// This is a standalone engine that takes pre-loaded facts and config.
+/// It does not hold a database reference - callers load facts before calling.
+pub fn recall(
+    query: &str,
+    facts: &[AtomicFact],
+    config: &RetrievalConfig,
+    base_weights: &HashMap<String, f64>,
+    query_embedding: Option<&[f32]>,
+    fisher_temperature: f64,
+    fisher_mode: &str,
+) -> RecallResponse {
+    let t0 = std::time::Instant::now();
+
+    // 1. Classify query, get adaptive weights
+    let classifier = QueryStrategyClassifier::new();
+    let strat = classifier.classify(query, base_weights);
+
+    let effective_limit = if strat.query_type == "aggregation" { 50 } else { config.top_k };
+
+    // 2. Run 4 channels
+    let disabled: std::collections::HashSet<&str> = config
+        .disabled_channels
+        .iter()
+        .map(|s| s.as_str())
+        .collect();
+    let mut ch_results: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+
+    // Semantic channel
+    if !disabled.contains("semantic") {
+        if let Some(q_emb) = query_embedding {
+            let semantic = SemanticChannel::new(fisher_temperature, fisher_mode);
+            let r = semantic.search(q_emb, facts, config.semantic_top_k);
+            if !r.is_empty() {
+                ch_results.insert("semantic".into(), r);
+            }
+        }
+    }
+
+    // BM25 channel
+    if !disabled.contains("bm25") {
+        let mut bm25 = Bm25Channel::new();
+        bm25.build_from_facts(facts);
+        let r = bm25.search(query, config.bm25_top_k);
+        if !r.is_empty() {
+            ch_results.insert("bm25".into(), r);
+        }
+    }
+
+    // Entity graph channel
+    if !disabled.contains("entity_graph") {
+        let entity = EntityGraphChannel::new(
+            config.spreading_activation_decay,
+            config.spreading_activation_threshold,
+            config.entity_graph_max_hops,
+        );
+        let r = entity.search(query, facts, config.bm25_top_k);
+        if !r.is_empty() {
+            ch_results.insert("entity_graph".into(), r);
+        }
+    }
+
+    // Temporal channel
+    if !disabled.contains("temporal") {
+        let temporal = TemporalChannel::new();
+        let r = temporal.search(query, facts, config.bm25_top_k);
+        if !r.is_empty() {
+            ch_results.insert("temporal".into(), r);
+        }
+    }
+
+    let total: i32 = ch_results.values().map(|v| v.len() as i32).sum();
+
+    // 3. Single-pass RRF fusion
+    let mut fused = weighted_rrf(&ch_results, &strat.weights, config.rrf_k, 1000);
+
+    // Bridge discovery for multi-hop queries
+    if strat.query_type == "multi_hop" && fused.len() >= 2 {
+        let bridge = BridgeDiscovery::new();
+        let seed_ids: Vec<String> = fused.iter().take(10).map(|fr| fr.fact_id.clone()).collect();
+        let bridges = bridge.discover(&seed_ids, facts, 10);
+        for (fid, score) in bridges {
+            if !fused.iter().any(|fr| fr.fact_id == fid) {
+                fused.push(FusionResult {
+                    fact_id: fid,
+                    fused_score: score * 0.8,
+                    channel_ranks: HashMap::new(),
+                    channel_scores: HashMap::new(),
+                });
+            }
+        }
+    }
+
+    // 4. Build fact lookup
+    let fact_map: HashMap<&str, &AtomicFact> = facts
+        .iter()
+        .map(|f| (f.fact_id.as_str(), f))
+        .collect();
+
+    // 5. Build results (top effective_limit)
+    let results = build_results(
+        &fused[..fused.len().min(effective_limit)],
+        &fact_map,
+        &strat,
+    );
+
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    RecallResponse {
+        query: query.to_string(),
+        mode: Mode::A,
+        results,
+        query_type: strat.query_type,
+        channel_weights: strat.weights,
+        total_candidates: total,
+        retrieval_time_ms: ms,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Result building
+// ---------------------------------------------------------------------------
+
+fn build_results(
+    fused: &[FusionResult],
+    fact_map: &HashMap<&str, &AtomicFact>,
+    _strat: &QueryStrategy,
+) -> Vec<RetrievalResult> {
+    let now = chrono::Utc::now();
+    let mut results = Vec::new();
+
+    for fr in fused {
+        let fact = match fact_map.get(fr.fact_id.as_str()) {
+            Some(f) => *f,
+            None => continue,
+        };
+
+        // Evidence chain
+        let mut evidence: Vec<String> = Vec::new();
+        let mut ranked_channels: Vec<(&String, &usize)> = fr.channel_ranks.iter().collect();
+        ranked_channels.sort_by_key(|(_, rank)| **rank);
+        for (ch, rank) in ranked_channels {
+            if *rank < 1000 {
+                let score = fr.channel_scores.get(ch).copied().unwrap_or(0.0);
+                evidence.push(format!("{}(rank={}, score={:.4})", ch, rank, score));
+            }
+        }
+
+        // Recency boost: recent facts get up to 1.1x, old facts 0.9x
+        let mut age_days = 0.0_f64;
+        if !fact.created_at.is_empty() {
+            if let Ok(created) = chrono::DateTime::parse_from_rfc3339(&fact.created_at) {
+                age_days = (now - created.with_timezone(&chrono::Utc))
+                    .num_seconds()
+                    .max(0) as f64
+                    / 86400.0;
+            }
+        }
+        let recency = (1.0 - age_days / 365.0).max(0.1);
+        let recency_boost = 1.0 + 0.2 * (recency - 0.5);
+
+        // Content quality: penalize short/low-info facts
+        let content_len = fact.content.trim().len();
+        let quality = if content_len < 25 {
+            0.1
+        } else if content_len < 50 {
+            0.5
+        } else if content_len < 80 {
+            0.8
+        } else {
+            1.0
+        };
+
+        let boosted_score = fr.fused_score * recency_boost * quality;
+        let confidence = (boosted_score * 10.0).min(1.0) * fact.confidence;
+
+        results.push(RetrievalResult {
+            fact: fact.clone(),
+            score: boosted_score,
+            channel_scores: fr.channel_scores.clone(),
+            confidence,
+            evidence_chain: evidence,
+            trust_score: 0.5,
+        });
+    }
+
+    results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::RetrievalConfig;
+    use crate::config::ChannelWeights;
+
+    fn make_fact(id: &str, content: &str) -> AtomicFact {
+        AtomicFact {
+            fact_id: id.into(),
+            content: content.into(),
+            profile_id: "default".into(),
+            memory_id: String::new(),
+            fact_type: crate::models::FactType::Semantic,
+            entities: Vec::new(),
+            canonical_entities: Vec::new(),
+            observation_date: None,
+            referenced_date: None,
+            interval_start: None,
+            interval_end: None,
+            confidence: 1.0,
+            importance: 0.5,
+            evidence_count: 1,
+            access_count: 0,
+            source_turn_ids: Vec::new(),
+            session_id: String::new(),
+            embedding: None,
+            fisher_mean: None,
+            fisher_variance: None,
+            lifecycle: crate::models::MemoryLifecycle::Active,
+            langevin_position: None,
+            emotional_valence: 0.0,
+            emotional_arousal: 0.0,
+            signal_type: crate::models::SignalType::Factual,
+            created_at: crate::models::now_iso(),
+        }
+    }
+
+    #[test]
+    fn test_recall_empty_facts() {
+        let config = RetrievalConfig::default();
+        let weights = ChannelWeights::default().as_map();
+        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified");
+        assert!(response.results.is_empty());
+        assert_eq!(response.total_candidates, 0);
+    }
+
+    #[test]
+    fn test_recall_with_bm25() {
+        let config = RetrievalConfig::default();
+        let weights = ChannelWeights::default().as_map();
+        let facts = vec![
+            make_fact("f1", "Alice loves chocolate cake and baking on weekends"),
+            make_fact("f2", "Bob prefers vanilla ice cream for dessert every day"),
+            make_fact("f3", "Alice and Bob went to the park together last weekend"),
+        ];
+        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified");
+        assert!(!response.results.is_empty());
+    }
+}
