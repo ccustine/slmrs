@@ -16,11 +16,11 @@ use crate::models::Mode;
 pub const DEFAULT_DB_NAME: &str = "memory.db";
 pub const DEFAULT_PROFILES_FILE: &str = "profiles.json";
 
-/// Returns `~/.superlocalmemory` using the user's home directory.
+/// Returns `~/.slmrs` using the user's home directory.
 pub fn default_base_dir() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(".superlocalmemory")
+        .join(".slmrs")
 }
 
 // ---------------------------------------------------------------------------

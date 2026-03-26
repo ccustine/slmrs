@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let home = std::env::var("HOME").expect("HOME not set");
-            PathBuf::from(home).join(".superlocalmemory").join("memory.db")
+            PathBuf::from(home).join(".slmrs").join("memory.db")
         });
 
     println!("Database path: {}", db_path.display());
