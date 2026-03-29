@@ -387,6 +387,28 @@ impl DatabaseManager {
         Ok(())
     }
 
+    /// Look up a single trust score by profile and entity (target) ID.
+    ///
+    /// Python source: trust/scorer.py - get_trust_score()
+    ///
+    /// Searches trust_scores for a row matching `profile_id` and `target_id`
+    /// (the agent identifier). Returns the trust_score value if found, or
+    /// None if no score exists for this entity.
+    pub fn get_trust_score(&self, profile_id: &str, entity_id: &str) -> Result<Option<f64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT trust_score FROM trust_scores
+             WHERE profile_id = ?1 AND target_id = ?2
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![profile_id, entity_id], |row| {
+            row.get::<_, f64>(0)
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn get_trust_scores_by_profile(
         &self,
         profile_id: &str,

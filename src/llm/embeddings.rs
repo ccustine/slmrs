@@ -15,7 +15,8 @@
 //! Python's local embeddings use a subprocess worker (embedding_worker.py).
 //! Rust will use in-process ONNX via the ort crate (validated in spikes/onnx_inference.rs).
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 use ndarray::Array2;
@@ -35,6 +36,8 @@ const FISHER_VAR_RANGE: f32 = FISHER_VAR_MAX - FISHER_VAR_MIN;
 const MAX_RETRIES: usize = 3;
 /// HTTP request timeout in seconds.
 const REQUEST_TIMEOUT_SECS: u64 = 30;
+/// Maximum number of cached embeddings before the cache is cleared.
+const EMBEDDING_CACHE_MAX: usize = 1000;
 
 /// ONNX session + tokenizer for local embedding inference.
 struct OnnxEmbedder {
@@ -50,6 +53,10 @@ pub struct EmbeddingService {
     config: EmbeddingConfig,
     client: reqwest::Client,
     onnx: OnceLock<Option<OnnxEmbedder>>,
+    /// Simple embedding cache: text -> embedding vector.
+    /// Avoids re-embedding identical text. Cleared when it reaches
+    /// EMBEDDING_CACHE_MAX entries.
+    cache: Mutex<HashMap<String, Vec<f32>>>,
 }
 
 /// Azure OpenAI embedding response format.
@@ -88,6 +95,7 @@ impl EmbeddingService {
             config: config.clone(),
             client,
             onnx: OnceLock::new(),
+            cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -115,18 +123,67 @@ impl EmbeddingService {
     /// Generate embeddings for the given texts.
     ///
     /// Routes to cloud, Ollama, or local based on config.
+    /// Results are cached by text content. Texts already in the cache are
+    /// returned directly without calling the embedding provider.
     pub async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(vec![]);
         }
 
-        if self.config.is_cloud() {
-            self.cloud_embed(texts).await
-        } else if self.config.is_ollama() {
-            self.ollama_embed(texts).await
-        } else {
-            self.onnx_embed(texts)
+        // Check cache for each text, collect indices of misses
+        let mut results: Vec<Option<Vec<f32>>> = Vec::with_capacity(texts.len());
+        let mut miss_indices: Vec<usize> = Vec::new();
+        let mut miss_texts: Vec<String> = Vec::new();
+
+        {
+            let cache = self.cache.lock()
+                .map_err(|e| anyhow::anyhow!("embedding cache lock: {e}"))?;
+            for (i, text) in texts.iter().enumerate() {
+                if let Some(cached) = cache.get(text) {
+                    results.push(Some(cached.clone()));
+                } else {
+                    results.push(None);
+                    miss_indices.push(i);
+                    miss_texts.push(text.clone());
+                }
+            }
         }
+
+        // If everything was cached, return immediately
+        if miss_texts.is_empty() {
+            debug!("Embedding cache: all {} texts were cached", texts.len());
+            return Ok(results.into_iter().map(|o| o.unwrap()).collect());
+        }
+
+        // Compute embeddings for cache misses
+        let computed = if self.config.is_cloud() {
+            self.cloud_embed(&miss_texts).await?
+        } else if self.config.is_ollama() {
+            self.ollama_embed(&miss_texts).await?
+        } else {
+            self.onnx_embed(&miss_texts)?
+        };
+
+        // Store computed embeddings in cache and fill results
+        {
+            let mut cache = self.cache.lock()
+                .map_err(|e| anyhow::anyhow!("embedding cache lock: {e}"))?;
+
+            // Clear cache if it would exceed the maximum size
+            if cache.len() + computed.len() > EMBEDDING_CACHE_MAX {
+                debug!("Embedding cache full ({} entries), clearing", cache.len());
+                cache.clear();
+            }
+
+            for (j, idx) in miss_indices.iter().enumerate() {
+                if j < computed.len() {
+                    cache.insert(miss_texts[j].clone(), computed[j].clone());
+                    results[*idx] = Some(computed[j].clone());
+                }
+            }
+        }
+
+        Ok(results.into_iter().map(|o| o.unwrap_or_default()).collect())
     }
 
     /// Compute Fisher-Rao parameters (mean + variance) from a raw embedding.

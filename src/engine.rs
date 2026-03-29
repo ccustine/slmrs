@@ -21,8 +21,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use anyhow::Result;
-use tracing::info;
+use anyhow::{bail, Result};
+use tracing::{info, warn};
 
 use crate::config::SLMConfig;
 use crate::encoding;
@@ -124,6 +124,40 @@ impl MemoryEngine {
         self.event_bus = Some(bus);
     }
 
+    /// Check the trust gate for an agent before allowing a write operation.
+    ///
+    /// Python source: trust/gates.py - check_write_gate()
+    ///
+    /// Looks up the agent's trust score in the trust_scores table.
+    /// - If trust score < 0.2, the agent is blocked (returns error).
+    /// - If no score is found, the agent is allowed (default trust).
+    ///
+    /// SYNC: threshold 0.2 matches TRUST_GATE_WRITE_MIN in Python trust/gates.py
+    fn check_trust_gate(&self, agent_id: &str) -> Result<()> {
+        const TRUST_GATE_WRITE_MIN: f64 = 0.2;
+
+        match self.db.get_trust_score(&self.profile_id, agent_id)? {
+            Some(score) if score < TRUST_GATE_WRITE_MIN => {
+                warn!(
+                    "Trust gate blocked agent '{}' (score={:.3}, min={:.1})",
+                    agent_id, score, TRUST_GATE_WRITE_MIN
+                );
+                bail!(
+                    "Trust gate: agent '{}' blocked (trust={:.3}, minimum={:.1})",
+                    agent_id, score, TRUST_GATE_WRITE_MIN
+                );
+            }
+            Some(score) => {
+                info!("Trust gate passed for agent '{}' (score={:.3})", agent_id, score);
+                Ok(())
+            }
+            None => {
+                // No score on file - allow by default
+                Ok(())
+            }
+        }
+    }
+
     /// Store content to memory. Extracts facts, computes embeddings, persists.
     ///
     /// Python source: MemoryEngine.store() in core/engine.py
@@ -142,6 +176,9 @@ impl MemoryEngine {
         importance: f64,
         agent_id: &str,
     ) -> Result<StoreResult> {
+        // Trust gate: block untrusted agents before any work
+        self.check_trust_gate(agent_id)?;
+
         let memory_id = new_id();
 
         // Insert parent memory record (FK constraint)

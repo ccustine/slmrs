@@ -894,6 +894,10 @@ pub fn cmd_trace(ctx: &CmdCtx, query: &str) -> Result<()> {
 ///   - nomic-ai/nomic-embed-text-v1.5 (ONNX, ~137MB quantized)
 ///   - Tokenizer for the embedding model
 ///
+/// Checks for (requires separate Python conversion):
+///   - BAAI/bge-reranker-v2-m3 (ONNX, cross-encoder reranker)
+///   - Convert via: python scripts/convert_reranker.py
+///
 /// Files are stored in ~/.slmrs/models/<model-name>/
 pub fn cmd_warmup(ctx: &CmdCtx) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
@@ -984,20 +988,62 @@ pub fn cmd_warmup(ctx: &CmdCtx) -> Result<()> {
         println!();
     }
 
-    if all_ok {
-        println!("All models ready. Local embedding is now available for Mode A/B.");
-        println!();
-        println!("To use local embeddings, set your config:");
-        println!("  Mode A/B: embeddings will use the local ONNX model automatically.");
-        println!("  Mode C:   cloud embeddings are used (no local model needed).");
+    // Check for reranker model (requires Python conversion, not a direct download)
+    let reranker_dir = models_dir.join("bge-reranker-v2-m3");
+    let reranker_onnx = reranker_dir.join("model.onnx");
+    let reranker_tokenizer = reranker_dir.join("tokenizer.json");
+
+    println!("Model: bge-reranker-v2-m3 (reranker, cross-encoder)");
+
+    if reranker_onnx.exists() && reranker_tokenizer.exists() {
+        let onnx_size = std::fs::metadata(&reranker_onnx).map(|m| m.len()).unwrap_or(0);
+        let tok_size = std::fs::metadata(&reranker_tokenizer).map(|m| m.len()).unwrap_or(0);
+        println!("  [OK] model.onnx ({:.1}MB, already converted)", onnx_size as f64 / 1_048_576.0);
+        println!("  [OK] tokenizer.json ({:.1}KB)", tok_size as f64 / 1024.0);
+
+        // Verify the model loads
+        print!("  Verifying ONNX model...");
+        std::io::Write::flush(&mut std::io::stdout()).ok();
+        match (|| -> Result<ort::session::Session, Box<dyn std::error::Error>> {
+            Ok(ort::session::Session::builder()?
+                .with_intra_threads(1)?
+                .commit_from_file(&reranker_onnx)?)
+        })() {
+            Ok(_) => println!(" OK"),
+            Err(e) => {
+                println!(" FAILED: {e}");
+                all_ok = false;
+            }
+        }
     } else {
-        println!("Some models failed to download. Check your internet connection and try again.");
+        println!("  [MISSING] This model requires Python conversion from SafeTensors to ONNX.");
+        println!("  To install, run:");
+        println!();
+        println!("    pip install optimum[exporters] onnx");
+        println!("    python scripts/convert_reranker.py");
+        println!();
+        println!("  The script will export BAAI/bge-reranker-v2-m3 and save it to:");
+        println!("    {}", reranker_dir.display());
+        all_ok = false;
+    }
+
+    println!();
+
+    if all_ok {
+        println!("All models ready. Local embedding and reranking available for Mode A/B.");
+        println!();
+        println!("To use local models, set your config:");
+        println!("  Mode A/B: embeddings and reranking will use local ONNX models automatically.");
+        println!("  Mode C:   cloud models are used (no local models needed).");
+    } else {
+        println!("Some models are missing or failed. See instructions above.");
     }
 
     if ctx.json {
         json_success("warmup", json!({
             "models_dir": models_dir.to_string_lossy(),
             "all_ok": all_ok,
+            "reranker_ready": reranker_onnx.exists() && reranker_tokenizer.exists(),
         }));
     }
 
