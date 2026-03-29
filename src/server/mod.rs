@@ -50,9 +50,11 @@ use std::sync::Arc;
 
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::State;
-use axum::response::{Html, IntoResponse};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::Router;
+use rust_embed::Embed;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
@@ -62,6 +64,13 @@ use crate::engine::MemoryEngine;
 
 use self::event_bus::EventBus;
 use self::ws::WsManager;
+
+/// Embedded dashboard frontend assets (compiled React build).
+/// Falls back gracefully if dashboard/build/ doesn't exist at compile time.
+#[derive(Embed)]
+#[folder = "dashboard/build/"]
+#[prefix = ""]
+struct DashboardAssets;
 
 /// Shared application state for Axum handlers.
 pub struct AppState {
@@ -100,8 +109,9 @@ pub async fn start_server(port: u16) -> anyhow::Result<()> {
         .allow_headers(Any);
 
     let app = Router::new()
-        // Dashboard UI
+        // Dashboard UI - static assets and SPA fallback
         .route("/", get(handler_index))
+        .route("/assets/{*path}", get(handler_static))
         // WebSocket
         .route("/ws/updates", get(handler_ws_upgrade))
         // System
@@ -144,6 +154,8 @@ pub async fn start_server(port: u16) -> anyhow::Result<()> {
         // Lifecycle
         .route("/api/lifecycle/status", get(routes::lifecycle::lifecycle_status))
         .route("/api/lifecycle/compact", post(routes::lifecycle::lifecycle_compact))
+        // SPA fallback - serve index.html for all non-API, non-asset paths
+        .fallback(get(handler_spa_fallback))
         // Middleware
         .layer(cors)
         .layer(CompressionLayer::new())
@@ -162,13 +174,51 @@ pub async fn start_server(port: u16) -> anyhow::Result<()> {
 // Route handlers
 // ---------------------------------------------------------------------------
 
-async fn handler_index() -> Html<&'static str> {
-    Html(
-        "<html><body>\
-         <h1>slmrs dashboard</h1>\
-         <p>SuperLocalMemory V3 - Rust edition</p>\
-         </body></html>",
-    )
+/// Serve the dashboard index.html from embedded assets, or a fallback page
+/// if the frontend hasn't been built (`cd dashboard && npm run build`).
+async fn handler_index() -> Response {
+    serve_embedded_file("index.html")
+}
+
+/// Serve static assets (JS, CSS, images) from the embedded build.
+async fn handler_static(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+    serve_embedded_file(&format!("assets/{}", path))
+}
+
+/// SPA fallback - serves index.html for client-side routes (e.g., /memories, /graph).
+async fn handler_spa_fallback() -> Response {
+    serve_embedded_file("index.html")
+}
+
+/// Look up a file in the embedded dashboard assets and return it with the
+/// correct content-type. Returns a fallback HTML page if the file isn't found
+/// or the dashboard hasn't been compiled.
+fn serve_embedded_file(path: &str) -> Response {
+    match DashboardAssets::get(path) {
+        Some(content) => {
+            let mime = mime_guess::from_path(path)
+                .first_or_octet_stream()
+                .to_string();
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, mime)],
+                content.data.to_vec(),
+            ).into_response()
+        }
+        None => {
+            // Fallback: dashboard not built
+            Html(
+                "<html><body style='font-family:system-ui;background:#0f172a;color:#f1f5f9;\
+                 display:flex;justify-content:center;align-items:center;height:100vh;margin:0'>\
+                 <div style='text-align:center'>\
+                 <h1>slmrs dashboard</h1>\
+                 <p style='color:#94a3b8'>Frontend not built. Run:</p>\
+                 <pre style='color:#3b82f6'>cd dashboard && npm install && npm run build</pre>\
+                 <p style='color:#94a3b8'>Then restart the dashboard server.</p>\
+                 </div></body></html>",
+            ).into_response()
+        }
+    }
 }
 
 async fn handler_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
