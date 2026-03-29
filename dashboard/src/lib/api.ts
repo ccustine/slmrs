@@ -72,3 +72,19 @@ export const deleteProfile = (name: string) =>
 export const getBackupStatus = () => request<any>('/api/backup/status');
 export const createBackup = () => request<any>('/api/backup/create', { method: 'POST' });
 export const listBackups = () => request<any>('/api/backup/list');
+
+// Learning
+export const getLearningStatus = () => request<any>('/api/learning/status');
+export const getLearningPatterns = () => request<any>('/api/learning/patterns');
+
+// Trust
+export const getTrustScores = () => request<any>('/api/trust/scores');
+
+// Compliance
+export const getComplianceStatus = () => request<any>('/api/compliance/status');
+export const getComplianceAudit = (limit = 50) => request<any>(`/api/compliance/audit?limit=${limit}`);
+
+// Lifecycle
+export const getLifecycleStatus = () => request<any>('/api/lifecycle/status');
+export const compactLifecycle = (dryRun = true) =>
+  request<any>('/api/lifecycle/compact', { method: 'POST', body: JSON.stringify({ dry_run: dryRun }) });

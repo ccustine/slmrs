@@ -33,6 +33,14 @@
 //!   GET  /api/backup/status         Backup status
 //!   POST /api/backup/create         Create a backup
 //!   GET  /api/backup/list           List available backups
+//!   GET  /api/learning/status       Learning system status
+//!   GET  /api/learning/patterns     Behavioral patterns
+//!   GET  /api/trust/scores          Trust scores for all agents
+//!   GET  /api/trust/signals/:id     Trust signals for an agent
+//!   GET  /api/compliance/status     Compliance overview
+//!   GET  /api/compliance/audit      Audit trail
+//!   GET  /api/lifecycle/status      Lifecycle state distribution
+//!   POST /api/lifecycle/compact     Trigger compaction
 
 pub mod event_bus;
 pub mod routes;
@@ -124,6 +132,18 @@ pub async fn start_server(port: u16) -> anyhow::Result<()> {
         .route("/api/backup/status", get(routes::backup::backup_status))
         .route("/api/backup/create", post(routes::backup::create_backup))
         .route("/api/backup/list", get(routes::backup::list_backups))
+        // Learning
+        .route("/api/learning/status", get(routes::learning::learning_status))
+        .route("/api/learning/patterns", get(routes::learning::learning_patterns))
+        // Trust
+        .route("/api/trust/scores", get(routes::trust::trust_scores))
+        .route("/api/trust/signals/{agent_id}", get(routes::trust::trust_signals))
+        // Compliance
+        .route("/api/compliance/status", get(routes::compliance::compliance_status))
+        .route("/api/compliance/audit", get(routes::compliance::compliance_audit))
+        // Lifecycle
+        .route("/api/lifecycle/status", get(routes::lifecycle::lifecycle_status))
+        .route("/api/lifecycle/compact", post(routes::lifecycle::lifecycle_compact))
         // Middleware
         .layer(cors)
         .layer(CompressionLayer::new())

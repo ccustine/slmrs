@@ -4,10 +4,14 @@
 //! extractors. The server skeleton (mod.rs) wires these into the router.
 
 pub mod backup;
+pub mod compliance;
 pub mod graph;
+pub mod learning;
+pub mod lifecycle;
 pub mod memories;
 pub mod profiles;
 pub mod stats;
 pub mod system;
+pub mod trust;
 
 // Route handlers use `super::AppState` from the server module.
