@@ -8,7 +8,7 @@
 //! Subcommands match Python's CLI:
 //!   remember, recall, search, status, mode, profile, health, version,
 //!   export, compact, list, delete, trace, mcp, warmup, connect, doctor,
-//!   forget, update, observe, session-context
+//!   forget, update, observe, session-context, hooks
 //!
 //! Python also has: setup, audit, dashboard
 //! which are not yet ported.
@@ -190,6 +190,19 @@ pub enum Command {
         /// Optional query (default: recent context)
         query: Option<String>,
     },
+
+    /// Manage Claude Code hooks for invisible memory injection
+    ///
+    /// Python source: hooks/claude_code_hooks.py -> install_hooks, remove_hooks, check_status
+    Hooks {
+        /// Action: install, remove, or status (default: status)
+        #[arg(default_value = "status")]
+        action: String,
+
+        /// Claude Code config directory (default: $CLAUDE_CONFIG_DIR or ~/.claude)
+        #[arg(long)]
+        config_dir: Option<String>,
+    },
 }
 
 const HELP_EPILOG: &str = "\
@@ -219,6 +232,9 @@ examples:
   slm update <fact_id> \"new content\"
   slm observe \"decision: use Postgres for the backend\"
   slm session-context          Print context for hook scripts
+  slm hooks                    Check hook installation status
+  slm hooks install            Install hooks into Claude Code settings
+  slm hooks remove             Remove hooks from Claude Code settings
   slm connect --list           Show IDE integration status
   slm connect cursor           Configure Cursor for MCP
   slm mode set a               Switch to zero-LLM mode

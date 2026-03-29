@@ -92,6 +92,8 @@ fn main() {
 
         Command::SessionContext { ref query } => commands::cmd_session_context(&ctx, query.as_deref()),
 
+        Command::Hooks { ref action, ref config_dir } => commands::cmd_hooks(&ctx, action, config_dir.as_deref()),
+
         Command::Mcp => unreachable!(), // handled above
     };
 

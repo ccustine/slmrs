@@ -24,6 +24,7 @@
 //!   cmd_update()   -> cmd_update() in cli/commands.py
 //!   cmd_observe()  -> cmd_observe() in cli/commands.py
 //!   cmd_session_context() -> cmd_session_context() in cli/commands.py
+//!   cmd_hooks()            -> cmd_hooks() in cli/commands.py -> hooks/claude_code_hooks.py
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -1278,13 +1279,38 @@ pub fn cmd_update(ctx: &CmdCtx, fact_id: &str, content: &str) -> Result<()> {
 ///
 /// Reads from the positional arg or stdin, then stores via engine.store().
 pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
-    let text = match content {
+    let raw = match content {
         Some(c) => c.to_string(),
         None => {
             let mut buf = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
             buf
         }
+    };
+
+    let raw = raw.trim();
+    if raw.is_empty() {
+        if ctx.json {
+            json_error("observe", "EMPTY_INPUT", "No content to observe.");
+        } else {
+            println!("No content to observe.");
+        }
+        return Ok(());
+    }
+
+    // When called from Claude Code Stop hook, stdin is JSON with session metadata.
+    // Extract last_assistant_message as the content to observe.
+    let text = if raw.starts_with('{') {
+        if let Ok(hook_data) = serde_json::from_str::<serde_json::Value>(raw) {
+            hook_data.get("last_assistant_message")
+                .and_then(|v| v.as_str())
+                .unwrap_or(raw)
+                .to_string()
+        } else {
+            raw.to_string()
+        }
+    } else {
+        raw.to_string()
     };
 
     let text = text.trim();
@@ -1338,8 +1364,14 @@ pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
             ],
         );
     } else {
-        println!("Auto-captured: {} (confidence: {:.2}) - {} fact(s).",
-            category, confidence, result.fact_ids.len());
+        // When called from a Claude Code hook, output JSON decision on first line
+        // so the hook system sees it as approved
+        if std::env::var("CLAUDE_PROJECT_DIR").is_ok() {
+            println!("{{\"decision\": \"approve\", \"reason\": \"Captured as {}\"}}", category);
+        } else {
+            println!("Auto-captured: {} (confidence: {:.2}) - {} fact(s).",
+                category, confidence, result.fact_ids.len());
+        }
     }
     Ok(())
 }
@@ -1366,6 +1398,255 @@ pub fn cmd_session_context(ctx: &CmdCtx, query: Option<&str>) -> Result<()> {
 
     for r in &rr.response.results {
         println!("- {}", r.fact.content);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// hooks
+// ---------------------------------------------------------------------------
+
+/// Manage Claude Code hooks for invisible memory injection.
+///
+/// Python source: hooks/claude_code_hooks.py -> install_hooks, remove_hooks, check_status
+/// cli/commands.py -> cmd_hooks()
+///
+/// Installs SessionStart + Stop hooks into the Claude Code settings.json
+/// for the target profile. Detects $CLAUDE_CONFIG_DIR or falls back to ~/.claude.
+pub fn cmd_hooks(ctx: &CmdCtx, action: &str, config_dir: Option<&str>) -> Result<()> {
+    let home = dirs::home_dir().context("cannot determine home directory")?;
+
+    // Resolve the Claude Code config directory
+    let claude_dir = if let Some(dir) = config_dir {
+        std::path::PathBuf::from(dir)
+    } else if let Ok(env_dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+        std::path::PathBuf::from(env_dir)
+    } else {
+        home.join(".claude")
+    };
+
+    let settings_path = claude_dir.join("settings.json");
+
+    // Get the path to this binary for the hook commands
+    let binary_path = std::env::current_exe()
+        .unwrap_or_else(|_| std::path::PathBuf::from("slmrs"));
+    let binary_str = binary_path.to_string_lossy().to_string();
+
+    match action {
+        "install" => hooks_install(ctx, &settings_path, &binary_str),
+        "remove" => hooks_remove(ctx, &settings_path, &binary_str),
+        "status" => hooks_status(ctx, &settings_path, &binary_str),
+        other => {
+            if ctx.json {
+                json_error("hooks", "INVALID_ACTION", &format!("unknown action: {other}. Use install, remove, or status"));
+            } else {
+                eprintln!("Unknown action: {other}");
+                eprintln!("Usage: slm hooks [install|remove|status]");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// SLM tag used to identify our hooks in settings.json.
+const HOOK_TAG: &str = "slmrs-managed";
+
+/// Build the hook definitions we install.
+fn build_hook_definitions(binary: &str) -> serde_json::Value {
+    json!({
+        "SessionStart": [
+            {
+                "_tag": HOOK_TAG,
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{binary} session-context"),
+                    "timeout": 15000
+                }]
+            }
+        ],
+        "Stop": [
+            {
+                "_tag": HOOK_TAG,
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{binary} observe"),
+                    "timeout": 15000
+                }]
+            }
+        ]
+    })
+}
+
+fn hooks_install(ctx: &CmdCtx, settings_path: &std::path::Path, binary: &str) -> Result<()> {
+    // Read or create settings.json
+    let mut settings: serde_json::Value = if settings_path.exists() {
+        let data = std::fs::read_to_string(settings_path)
+            .with_context(|| format!("cannot read {}", settings_path.display()))?;
+        serde_json::from_str(&data)
+            .with_context(|| format!("invalid JSON in {}", settings_path.display()))?
+    } else {
+        json!({})
+    };
+
+    let hooks_obj = settings
+        .as_object_mut()
+        .context("settings.json root is not an object")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}));
+
+    let our_hooks = build_hook_definitions(binary);
+    let mut installed_count = 0;
+    let mut already_count = 0;
+
+    for (event, entries) in our_hooks.as_object().unwrap() {
+        let event_arr = hooks_obj
+            .as_object_mut()
+            .unwrap()
+            .entry(event)
+            .or_insert_with(|| json!([]));
+
+        let arr = event_arr.as_array_mut().context("hook event is not an array")?;
+
+        // Check if we already have an slmrs-managed entry
+        let already = arr.iter().any(|h| h.get("_tag").and_then(|t| t.as_str()) == Some(HOOK_TAG));
+        if already {
+            already_count += 1;
+            continue;
+        }
+
+        // Append our entries
+        for entry in entries.as_array().unwrap() {
+            arr.push(entry.clone());
+        }
+        installed_count += 1;
+    }
+
+    // Write back
+    if installed_count > 0 {
+        if let Some(parent) = settings_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let formatted = serde_json::to_string_pretty(&settings)?;
+        std::fs::write(settings_path, formatted)
+            .with_context(|| format!("cannot write {}", settings_path.display()))?;
+    }
+
+    if ctx.json {
+        json_success("hooks", json!({
+            "action": "install",
+            "settings_path": settings_path.to_string_lossy(),
+            "hooks_installed": installed_count,
+            "hooks_already_present": already_count,
+        }));
+    } else {
+        if installed_count > 0 {
+            println!("slmrs hooks installed in {}", settings_path.display());
+            println!("  SessionStart: auto-loads relevant context");
+            println!("  Stop: auto-archives session observations");
+        }
+        if already_count > 0 {
+            println!("  {} hook(s) already installed, skipped.", already_count);
+        }
+    }
+    Ok(())
+}
+
+fn hooks_remove(ctx: &CmdCtx, settings_path: &std::path::Path, _binary: &str) -> Result<()> {
+    if !settings_path.exists() {
+        if ctx.json {
+            json_success("hooks", json!({
+                "action": "remove",
+                "settings_path": settings_path.to_string_lossy(),
+                "removed": false,
+                "reason": "settings file not found",
+            }));
+        } else {
+            println!("No settings file at {}", settings_path.display());
+        }
+        return Ok(());
+    }
+
+    let data = std::fs::read_to_string(settings_path)?;
+    let mut settings: serde_json::Value = serde_json::from_str(&data)?;
+
+    let mut removed_count = 0;
+
+    if let Some(hooks_obj) = settings.get_mut("hooks").and_then(|h| h.as_object_mut()) {
+        for (_event, entries) in hooks_obj.iter_mut() {
+            if let Some(arr) = entries.as_array_mut() {
+                let before = arr.len();
+                arr.retain(|h| h.get("_tag").and_then(|t| t.as_str()) != Some(HOOK_TAG));
+                removed_count += before - arr.len();
+            }
+        }
+
+        // Clean up empty event arrays
+        hooks_obj.retain(|_k, v| {
+            v.as_array().map_or(true, |a| !a.is_empty())
+        });
+    }
+
+    // Remove hooks key entirely if empty
+    if settings.get("hooks").and_then(|h| h.as_object()).map_or(false, |h| h.is_empty()) {
+        settings.as_object_mut().unwrap().remove("hooks");
+    }
+
+    let formatted = serde_json::to_string_pretty(&settings)?;
+    std::fs::write(settings_path, formatted)?;
+
+    if ctx.json {
+        json_success("hooks", json!({
+            "action": "remove",
+            "settings_path": settings_path.to_string_lossy(),
+            "hooks_removed": removed_count,
+        }));
+    } else {
+        if removed_count > 0 {
+            println!("Removed {} slmrs hook(s) from {}", removed_count, settings_path.display());
+        } else {
+            println!("No slmrs hooks found in {}", settings_path.display());
+        }
+    }
+    Ok(())
+}
+
+fn hooks_status(ctx: &CmdCtx, settings_path: &std::path::Path, binary: &str) -> Result<()> {
+    let mut found_events: Vec<String> = Vec::new();
+
+    if settings_path.exists() {
+        let data = std::fs::read_to_string(settings_path)?;
+        if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&data) {
+            if let Some(hooks_obj) = settings.get("hooks").and_then(|h| h.as_object()) {
+                for (event, entries) in hooks_obj {
+                    if let Some(arr) = entries.as_array() {
+                        if arr.iter().any(|h| h.get("_tag").and_then(|t| t.as_str()) == Some(HOOK_TAG)) {
+                            found_events.push(event.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let installed = !found_events.is_empty();
+
+    if ctx.json {
+        json_success("hooks", json!({
+            "installed": installed,
+            "settings_path": settings_path.to_string_lossy(),
+            "events": found_events,
+            "binary": binary,
+        }));
+    } else {
+        println!("slmrs hooks: {}", if installed { "INSTALLED" } else { "NOT INSTALLED" });
+        println!("  Settings: {}", settings_path.display());
+        if installed {
+            for event in &found_events {
+                println!("  {event}: active");
+            }
+        } else {
+            println!("  Run: slmrs hooks install");
+        }
     }
     Ok(())
 }
