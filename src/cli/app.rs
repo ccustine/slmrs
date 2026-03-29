@@ -232,6 +232,7 @@ quick start:
   slm recall \"search query\"   Semantic search across memories
   slm list -n 20              Show 20 most recent memories
   slm status                  Show system status
+  slm dashboard               Start the web dashboard on port 8765
 
 examples:
   slm remember \"Project X uses PostgreSQL 16\" --tags \"project-x,db\"
@@ -240,12 +241,14 @@ examples:
   slm forget \"old topic\" -y   Delete matching memories
   slm update <fact_id> \"new content\"
   slm observe \"decision: use Postgres for the backend\"
+  slm backup                   Create a database backup
   slm session-context          Print context for hook scripts
   slm hooks                    Check hook installation status
   slm hooks install            Install hooks into Claude Code settings
   slm hooks remove             Remove hooks from Claude Code settings
   slm connect --list           Show IDE integration status
   slm connect cursor           Configure Cursor for MCP
+  slm dashboard --port 9000    Start dashboard on custom port
   slm mode set a               Switch to zero-LLM mode
   slm profile list             List memory profiles
   slm profile rename old new   Rename a profile

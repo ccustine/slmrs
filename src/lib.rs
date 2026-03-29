@@ -1,18 +1,20 @@
 //! SuperLocalMemory V3 (slmrs) - Rust port of github.com/qualixar/superlocalmemory.
 //!
 //! Module structure mirrors the Python package layout:
-//!   models    -> storage/models.py     (data types and enums)
-//!   config    -> core/config.py + core/modes.py (unified config, mode capabilities)
-//!   storage   -> storage/database.py + storage/schema.py (SQLite persistence)
-//!   math      -> math/fisher.py, math/sheaf.py, math/langevin.py
-//!   trust     -> trust/scorer.py, trust/provenance.py
-//!   encoding  -> encoding/*.py (11-step encoding pipeline)
-//!   retrieval -> retrieval/*.py (4-channel search + RRF fusion)
-//!   learning  -> learning/adaptive.py, learning/behavioral.py, learning/outcomes.py
+//!   models     -> storage/models.py     (data types and enums)
+//!   config     -> core/config.py + core/modes.py (unified config, mode capabilities)
+//!   storage    -> storage/database.py + storage/schema.py (SQLite persistence)
+//!   math       -> math/fisher.py, math/sheaf.py, math/langevin.py
+//!   trust      -> trust/scorer.py, trust/provenance.py
+//!   encoding   -> encoding/*.py (11-step encoding pipeline)
+//!   retrieval  -> retrieval/*.py (4-channel search + RRF fusion + agentic + reranker)
+//!   learning   -> learning/adaptive.py, learning/behavioral.py, learning/outcomes.py
 //!   compliance -> compliance/gdpr.py, compliance/eu_ai_act.py, compliance/lifecycle.py, compliance/retention.py
-//!   llm       -> llm/backbone.py, core/embeddings.py
-//!   mcp       -> mcp/server.py, mcp/tools_core.py, mcp/tools_v28.py, mcp/tools_v3.py
-//!   cli       -> cli/main.py, cli/commands.py, cli/json_output.py
+//!   llm        -> llm/backbone.py, core/embeddings.py
+//!   engine     -> core/engine.py (unified store/recall orchestrator)
+//!   server     -> server/api.py, server/websocket.py, infra/event_bus.py (Axum web dashboard, REST API, WebSocket)
+//!   mcp        -> mcp/server.py, mcp/tools_core.py, mcp/tools_v28.py, mcp/tools_v3.py
+//!   cli        -> cli/main.py, cli/commands.py, cli/json_output.py
 //!
 //! Base commit for the port: 9d4eace (superlocalmemory v3.1.x).
 //! Upstream repo: github.com/qualixar/superlocalmemory (remote "upstream")
@@ -21,36 +23,36 @@
 //!
 //! # Porting status
 //!
-//! ## Fully ported (Mode A functional parity)
+//! ## Fully ported (all three modes functional)
 //! - Data models, enums, config, mode capabilities
 //! - SQLite storage with WAL, FTS5, schema, profile-scoped CRUD
 //! - 11-step encoding pipeline (entropy gate through importance scoring)
 //! - 4-channel retrieval (semantic, BM25, entity graph, temporal) + RRF fusion
+//! - Embeddings: local ONNX, Ollama, and cloud providers
+//! - LLM backbone (multi-provider HTTP client) + LLM fact extraction (Mode B/C)
+//! - Agentic multi-hop retrieval (Mode C) + cross-encoder reranking
 //! - Trust scoring (Bayesian Beta), provenance (SHA-256 chain)
 //! - Compliance: EU AI Act, GDPR, lifecycle management, retention policies
 //! - Learning: adaptive weights, behavioral patterns, outcome tracking
-//! - LLM backbone (multi-provider HTTP client)
+//! - Unified MemoryEngine orchestrator (engine.rs)
+//! - Web dashboard: Axum REST API, WebSocket, event bus (backend routes, no frontend yet)
 //! - MCP server (28 tools via rmcp)
-//! - CLI (14 subcommands)
+//! - CLI (25 subcommands)
 //!
 //! ## Not yet ported from Python
-//! - Embeddings: subprocess worker (embedding_worker.py), cloud embeddings
-//!   (using stub zeros; ONNX inference validated in spikes/onnx_inference.rs)
 //! - Encoding: observation_builder.py, scene_builder.py, foresight.py
-//! - Retrieval: ann_index.py (ANN for fast nearest-neighbor), agentic.py
-//!   (multi-round LLM retrieval, Mode C), profile_channel.py
-//! - Learning: ranker.py (ML reranking), features.py, engagement.py,
+//! - Retrieval: ann_index.py (ANN for fast nearest-neighbor), profile_channel.py
+//! - Learning: ranker.py (ML reranking via LightGBM), features.py, engagement.py,
 //!   cross_project.py, source_quality.py, bootstrap.py, and 6 more
 //! - Trust: gate.py (trust gates), signals.py (burst detection)
 //! - Compliance: audit.py (hash-chain audit), abac.py, scheduler.py
-//! - Server: REST API (server/api.py + 14 route modules), dashboard UI
-//! - Infra: cache_manager.py, event_bus.py, webhook_dispatcher.py, backup.py
-//! - Hooks: auto_capture.py, auto_recall.py, ide_connector.py, rules_engine.py
+//! - Server: dashboard frontend UI (backend REST routes are done)
+//! - Infra: cache_manager.py, webhook_dispatcher.py
+//! - Hooks: auto_capture.py, auto_recall.py, rules_engine.py
 //! - Attribution: mathematical_dna.py, signer.py, watermark.py
-//! - CLI: setup wizard, forget, connect, audit, dashboard, warmup, doctor
+//! - CLI: setup wizard, audit
 //! - Dynamics: fisher_langevin_coupling.py (Fisher-Langevin unified model)
-//! - Core: profiles.py (ProfileManager), registry.py (AgentRegistry),
-//!   maintenance.py, summarizer.py
+//! - Core: registry.py (AgentRegistry), maintenance.py, summarizer.py
 //!
 //! ## Constants that must stay in sync with Python
 //! See individual module doc comments for specific constant mappings.

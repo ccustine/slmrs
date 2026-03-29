@@ -7,10 +7,13 @@
 //! This is the single entry point for all memory operations. Both the CLI and
 //! MCP server call into this engine - no duplicated orchestration logic.
 //!
-//! Key methods:
-//!   initialize()  -> __init__() + initialize() - create engine from config
-//!   store()       -> store() - extract facts, compute embeddings, persist
-//!   recall()      -> recall() - 4-channel retrieval with optional agentic mode
+//! Public methods:
+//!   initialize()       -> __init__() + initialize() - create engine from config
+//!   set_event_bus()    -> attach EventBus for memory lifecycle events
+//!   store()            -> store() - extract facts (LLM or rule-based), compute embeddings, persist
+//!   recall()           -> recall() - 4-channel retrieval with optional agentic mode (Mode C)
+//!   evaluate_content() -> AutoCapture.evaluate() - classify content for auto-capture
+//!   embed_one()        -> compute embedding + Fisher params for a single text
 //!
 //! Python's engine also manages: ObservationBuilder, SceneBuilder, ANN index,
 //! ProvenanceTracker, TrustScorer signals, adaptive ranking. These will be

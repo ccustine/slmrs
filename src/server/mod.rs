@@ -5,6 +5,34 @@
 //! Submodules:
 //!   event_bus -> infra/event_bus.py (in-memory pub/sub with SQLite persistence)
 //!   ws        -> server/websocket.py (WebSocket manager for live event streaming)
+//!   routes    -> server/routes/ (REST API handlers)
+//!
+//! Route endpoints:
+//!   GET  /                          Dashboard index page
+//!   GET  /ws/updates                WebSocket for live event streaming
+//!   GET  /api/health                Health check (mode, profile, fact count, DB size)
+//!   GET  /api/version               Version info
+//!   GET  /api/mode                  Get current operating mode
+//!   PUT  /api/mode                  Set operating mode
+//!   GET  /api/events                List recent events
+//!   GET  /api/memories              List memories (paginated)
+//!   POST /api/memories/search       Search memories by query
+//!   GET  /api/memories/{fact_id}    Get a single memory by ID
+//!   PUT  /api/memories/{fact_id}    Update a memory
+//!   DELETE /api/memories/{fact_id}  Delete a memory
+//!   GET  /api/stats                 Aggregate statistics
+//!   GET  /api/stats/timeline        Memory creation timeline
+//!   GET  /api/stats/distribution    Fact type distribution
+//!   GET  /api/graph                 Full knowledge graph (nodes + edges)
+//!   GET  /api/graph/entities        Graph entity nodes
+//!   GET  /api/graph/edges           Graph edges
+//!   GET  /api/profiles              List profiles
+//!   POST /api/profiles              Create a profile
+//!   POST /api/profiles/{name}/switch  Switch active profile
+//!   DELETE /api/profiles/{name}     Delete a profile
+//!   GET  /api/backup/status         Backup status
+//!   POST /api/backup/create         Create a backup
+//!   GET  /api/backup/list           List available backups
 
 pub mod event_bus;
 pub mod routes;
@@ -101,7 +129,7 @@ pub async fn start_server(port: u16) -> anyhow::Result<()> {
         .layer(CompressionLayer::new())
         .with_state(state);
 
-    let addr = format!("0.0.0.0:{}", port);
+    let addr = format!("127.0.0.1:{}", port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     info!("slmrs dashboard listening on http://{}", addr);
     println!("slmrs dashboard listening on http://{}", addr);
