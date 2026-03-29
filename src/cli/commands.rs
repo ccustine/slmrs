@@ -153,7 +153,7 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
 
 pub fn cmd_recall(ctx: &CmdCtx, query: &str, limit: i64) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
-    let rr = ctx.engine.recall(query, limit as usize, &rt.handle())?;
+    let rr = rt.block_on(ctx.engine.recall(query, limit as usize))?;
 
     let top_k = (limit as usize).min(rr.response.results.len());
 
@@ -815,7 +815,7 @@ pub fn cmd_delete(ctx: &CmdCtx, fact_id: &str, yes: bool) -> Result<()> {
 
 pub fn cmd_trace(ctx: &CmdCtx, query: &str) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
-    let rr = ctx.engine.recall(query, 10, &rt.handle())?;
+    let rr = rt.block_on(ctx.engine.recall(query, 10))?;
 
     let top_k = 10.min(rr.response.results.len());
 
@@ -1342,7 +1342,7 @@ pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
     }
 
     let rt = tokio::runtime::Runtime::new()?;
-    let result = ctx.engine.store(text, "", 0.5, "cli", &rt.handle())?;
+    let result = rt.block_on(ctx.engine.store(text, "", 0.5, "cli"))?;
 
     if ctx.json {
         json_success_with_actions(
@@ -1389,7 +1389,7 @@ pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
 pub fn cmd_session_context(ctx: &CmdCtx, query: Option<&str>) -> Result<()> {
     let q = query.unwrap_or("recent decisions and important context");
     let rt = tokio::runtime::Runtime::new()?;
-    let rr = ctx.engine.recall(q, 10, &rt.handle())?;
+    let rr = rt.block_on(ctx.engine.recall(q, 10))?;
 
     if rr.response.results.is_empty() {
         println!("No relevant context found.");

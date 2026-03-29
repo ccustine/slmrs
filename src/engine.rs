@@ -135,13 +135,12 @@ impl MemoryEngine {
     ///   - fact_type defaults to Semantic
     ///   - importance uses the caller-provided value
     /// Computes embeddings + Fisher params if embedder is available.
-    pub fn store(
+    pub async fn store(
         &self,
         content: &str,
         session_id: &str,
         importance: f64,
         agent_id: &str,
-        rt: &tokio::runtime::Handle,
     ) -> Result<StoreResult> {
         let memory_id = new_id();
 
@@ -164,9 +163,9 @@ impl MemoryEngine {
         let mut facts: Vec<AtomicFact> = if use_llm {
             let llm = self.llm.as_ref().unwrap();
             let turns = vec![content.to_string()];
-            let llm_facts = rt.block_on(encoding::llm_extractor::extract_with_llm(
+            let llm_facts = encoding::llm_extractor::extract_with_llm(
                 llm, &turns, session_id, None, "", "",
-            ));
+            ).await;
             if llm_facts.is_empty() {
                 info!("LLM extraction returned no facts, falling back to single fact");
                 vec![]
@@ -200,7 +199,7 @@ impl MemoryEngine {
 
             if self.embedder.is_available() {
                 let texts = vec![fact.content.clone()];
-                if let Ok(mut vecs) = rt.block_on(self.embedder.embed(&texts)) {
+                if let Ok(mut vecs) = self.embedder.embed(&texts).await {
                     if !vecs.is_empty() && !vecs[0].is_empty() {
                         let emb = vecs.remove(0);
                         let fisher = EmbeddingService::compute_fisher_params(&emb);
@@ -260,11 +259,10 @@ impl MemoryEngine {
     /// optional agentic mode for Mode C.
     ///
     /// Python source: MemoryEngine.recall() in core/engine.py
-    pub fn recall(
+    pub async fn recall(
         &self,
         query: &str,
         limit: usize,
-        rt: &tokio::runtime::Handle,
     ) -> Result<RecallResult> {
         let facts = self.db.get_facts_by_profile(&self.profile_id, 100_000)?;
 
@@ -288,7 +286,7 @@ impl MemoryEngine {
         // Compute query embedding
         let query_embedding = if self.embedder.is_available() {
             let texts = vec![query.to_string()];
-            match rt.block_on(self.embedder.embed(&texts)) {
+            match self.embedder.embed(&texts).await {
                 Ok(mut vecs) if !vecs.is_empty() && !vecs[0].is_empty() => {
                     Some(vecs.remove(0))
                 }
@@ -309,7 +307,7 @@ impl MemoryEngine {
         if use_agentic {
             let llm = self.llm.as_ref().unwrap();
             let agentic = AgenticRetriever::default_threshold();
-            let (agentic_results, rounds) = rt.block_on(agentic.retrieve(
+            let (agentic_results, rounds) = agentic.retrieve(
                 query,
                 &facts,
                 &self.config.retrieval,
@@ -319,7 +317,7 @@ impl MemoryEngine {
                 &self.config.math.fisher_mode,
                 llm,
                 limit,
-            ));
+            ).await;
 
             // Increment access counts
             for (fact, _) in &agentic_results {
@@ -542,16 +540,15 @@ impl MemoryEngine {
     }
 
     /// Compute embedding for a single text. Returns None if embedder unavailable.
-    pub fn embed_one(
+    pub async fn embed_one(
         &self,
         text: &str,
-        rt: &tokio::runtime::Handle,
     ) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         if !self.embedder.is_available() {
             return None;
         }
         let texts = vec![text.to_string()];
-        match rt.block_on(self.embedder.embed(&texts)) {
+        match self.embedder.embed(&texts).await {
             Ok(mut vecs) if !vecs.is_empty() && !vecs[0].is_empty() => {
                 let emb = vecs.remove(0);
                 let fisher = EmbeddingService::compute_fisher_params(&emb);

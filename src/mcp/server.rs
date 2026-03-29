@@ -137,8 +137,9 @@ impl SlmrsServer {
         let result = self.with_engine(|engine| {
             let rt = tokio::runtime::Handle::current();
             let importance = (p.importance as f64) / 10.0;
-            let sr = engine.store(&p.content, &p.session_id, importance, &p.agent_id, &rt)
-                .map_err(|e| e.to_string())?;
+            let sr = tokio::task::block_in_place(|| {
+                rt.block_on(engine.store(&p.content, &p.session_id, importance, &p.agent_id))
+            }).map_err(|e| e.to_string())?;
 
             Ok(json!({
                 "success": true,
@@ -159,8 +160,9 @@ impl SlmrsServer {
     fn recall(&self, Parameters(p): Parameters<RecallParams>) -> String {
         let result = self.with_engine(|engine| {
             let rt = tokio::runtime::Handle::current();
-            let rr = engine.recall(&p.query, p.limit as usize, &rt)
-                .map_err(|e| e.to_string())?;
+            let rr = tokio::task::block_in_place(|| {
+                rt.block_on(engine.recall(&p.query, p.limit as usize))
+            }).map_err(|e| e.to_string())?;
 
             let limit = (p.limit as usize).min(rr.response.results.len());
             let items: Vec<serde_json::Value> = rr.response.results[..limit].iter().map(|r| {
@@ -807,8 +809,9 @@ impl SlmrsServer {
     fn recall_trace(&self, Parameters(p): Parameters<RecallTraceParams>) -> String {
         let result = self.with_engine(|engine| {
             let rt = tokio::runtime::Handle::current();
-            let rr = engine.recall(&p.query, p.limit as usize, &rt)
-                .map_err(|e| e.to_string())?;
+            let rr = tokio::task::block_in_place(|| {
+                rt.block_on(engine.recall(&p.query, p.limit as usize))
+            }).map_err(|e| e.to_string())?;
 
             let limit = (p.limit as usize).min(rr.response.results.len());
             let items: Vec<serde_json::Value> = rr.response.results[..limit].iter().map(|r| {
@@ -1151,8 +1154,9 @@ impl SlmrsServer {
             }
 
             let rt = tokio::runtime::Handle::current();
-            let sr = engine.store(&p.content, "", 0.5, &p.agent_id, &rt)
-                .map_err(|e| e.to_string())?;
+            let sr = tokio::task::block_in_place(|| {
+                rt.block_on(engine.store(&p.content, "", 0.5, &p.agent_id))
+            }).map_err(|e| e.to_string())?;
 
             Ok(json!({
                 "captured": true,

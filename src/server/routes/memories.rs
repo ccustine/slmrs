@@ -129,9 +129,6 @@ pub async fn get_memory(
 }
 
 /// Search memories using the engine's full recall pipeline.
-///
-/// Runs recall in a blocking task because MemoryEngine.recall() uses
-/// block_on internally for embeddings, which can't nest inside tokio.
 pub async fn search_memories(
     State(state): State<SharedState>,
     Json(body): Json<SearchBody>,
@@ -140,13 +137,15 @@ pub async fn search_memories(
     let limit = body.limit.unwrap_or(10);
     let engine_arc = state.engine.clone();
 
-    let result = tokio::task::spawn_blocking(move || {
+    // Use block_in_place since the engine's async methods internally
+    // do sync DB + async embed, and we need the mutex guard across awaits.
+    let result = tokio::task::block_in_place(|| {
         let rt = tokio::runtime::Handle::current();
         let engine = rt.block_on(engine_arc.lock());
-        engine.recall(&query, limit, &rt)
-    }).await;
+        rt.block_on(engine.recall(&query, limit))
+    });
 
-    match result.unwrap_or_else(|e| Err(anyhow::anyhow!("task join error: {e}"))) {
+    match result {
         Ok(rr) => {
             let results: Vec<Value> = rr
                 .response
