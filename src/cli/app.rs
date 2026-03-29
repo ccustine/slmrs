@@ -191,6 +191,25 @@ pub enum Command {
         query: Option<String>,
     },
 
+    /// Import Claude Code session transcripts as memories
+    ImportSessions {
+        /// Override transcript directory (default: scan all Claude Code config dirs)
+        #[arg(long)]
+        dir: Option<String>,
+
+        /// Only import sessions after this date (YYYY-MM-DD)
+        #[arg(long)]
+        since: Option<String>,
+
+        /// Show what would be imported without storing
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Skip LLM fact extraction (metadata + user requests only)
+        #[arg(long)]
+        skip_llm: bool,
+    },
+
     /// Start the web dashboard
     ///
     /// Python source: server/api.py

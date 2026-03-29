@@ -541,6 +541,16 @@ impl DatabaseManager {
         Ok(count)
     }
 
+    /// Check if a session has already been imported (for dedup).
+    pub fn session_imported(&self, session_id: &str) -> Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM atomic_facts WHERE session_id = ?1 LIMIT 1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     // ------------------------------------------------------------------
     // Behavioral Patterns
     // ------------------------------------------------------------------

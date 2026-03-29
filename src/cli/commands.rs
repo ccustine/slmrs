@@ -1184,6 +1184,301 @@ pub fn cmd_backup(ctx: &CmdCtx) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// import-sessions
+// ---------------------------------------------------------------------------
+
+/// Import Claude Code session transcripts as structured memories.
+///
+/// Scans transcript directories, extracts session metadata and user requests,
+/// optionally uses LLM for fact extraction on interesting content.
+/// Deduplicates by session_id to support re-running safely.
+pub fn cmd_import_sessions(
+    ctx: &CmdCtx,
+    dir: Option<&str>,
+    since: Option<&str>,
+    dry_run: bool,
+    skip_llm: bool,
+) -> Result<()> {
+    let rt = tokio::runtime::Runtime::new()?;
+
+    // Discover transcript directories
+    let home = dirs::home_dir().context("cannot determine home directory")?;
+    let search_dirs: Vec<std::path::PathBuf> = if let Some(d) = dir {
+        vec![std::path::PathBuf::from(d)]
+    } else {
+        [".claude", ".claude-personal", ".claude-redhat", ".claude-shared"]
+            .iter()
+            .map(|d| home.join(d).join("projects"))
+            .filter(|p| p.exists())
+            .collect()
+    };
+
+    let since_date = since.unwrap_or("");
+
+    // Find all main session transcripts (exclude subagents)
+    println!("Scanning transcript directories...");
+    let mut transcripts: Vec<std::path::PathBuf> = Vec::new();
+    for search_dir in &search_dirs {
+        let mut count = 0;
+        if let Ok(entries) = std::fs::read_dir(search_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if let Ok(files) = std::fs::read_dir(&path) {
+                        for file in files.flatten() {
+                            let fp = file.path();
+                            if fp.extension().map(|e| e == "jsonl").unwrap_or(false)
+                                && !fp.to_string_lossy().contains("subagents")
+                            {
+                                transcripts.push(fp);
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("  {}: {} sessions", search_dir.display(), count);
+    }
+
+    // Check which are already imported
+    let mut to_import = Vec::new();
+    let mut already_imported = 0;
+    for path in &transcripts {
+        let session_id = path.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if ctx.db().session_imported(&session_id).unwrap_or(false) {
+            already_imported += 1;
+        } else {
+            to_import.push(path.clone());
+        }
+    }
+
+    println!("  Total: {} sessions ({} already imported, {} to import)",
+        transcripts.len(), already_imported, to_import.len());
+
+    if to_import.is_empty() {
+        println!("\nAll sessions already imported.");
+        if ctx.json {
+            json_success("import-sessions", json!({
+                "imported": 0, "skipped": already_imported, "facts_created": 0,
+            }));
+        }
+        return Ok(());
+    }
+
+    if dry_run {
+        println!("\nDry run - would import {} sessions:", to_import.len());
+        for (i, path) in to_import.iter().take(20).enumerate() {
+            let meta = parse_session_metadata(path);
+            println!("  [{}] {} ({}) - {} user messages",
+                i + 1, meta.project, meta.date, meta.user_message_count);
+        }
+        if to_import.len() > 20 {
+            println!("  ... and {} more", to_import.len() - 20);
+        }
+        return Ok(());
+    }
+
+    // Import sessions
+    println!("\nImporting {} sessions...", to_import.len());
+    let mut total_facts = 0;
+    let mut imported = 0;
+
+    for (i, path) in to_import.iter().enumerate() {
+        let meta = parse_session_metadata(path);
+
+        if !since_date.is_empty() && meta.date < since_date.to_string() {
+            continue;
+        }
+
+        let summary = build_session_summary(&meta);
+        if summary.is_empty() {
+            continue;
+        }
+
+        let session_id = &meta.session_id;
+        match rt.block_on(ctx.engine.store(&summary, session_id, 0.5, "import")) {
+            Ok(result) => {
+                let mut fact_count = result.fact_ids.len();
+                total_facts += fact_count;
+                imported += 1;
+
+                // LLM extraction on interesting content (cap at 3 calls per session)
+                if !skip_llm && ctx.engine.llm.is_some() && !meta.interesting_content.is_empty() {
+                    let mut llm_calls = 0;
+                    for chunk in &meta.interesting_content {
+                        if llm_calls >= 3 { break; }
+                        if let Ok(r) = rt.block_on(ctx.engine.store(chunk, session_id, 0.6, "import")) {
+                            fact_count += r.fact_ids.len();
+                            total_facts += r.fact_ids.len();
+                        }
+                        llm_calls += 1;
+                    }
+                }
+
+                let mode = if !skip_llm && ctx.engine.llm.is_some() { "llm" } else { "summary" };
+                println!("  [{}/{}] {} ({}) - {} facts ({})",
+                    i + 1, to_import.len(), meta.project, meta.date, fact_count, mode);
+            }
+            Err(e) => {
+                eprintln!("  [{}/{}] {} - ERROR: {}", i + 1, to_import.len(), meta.project, e);
+            }
+        }
+    }
+
+    println!("\nDone. Imported {} sessions, {} facts total. Skipped {} (already imported).",
+        imported, total_facts, already_imported);
+
+    if ctx.json {
+        json_success("import-sessions", json!({
+            "imported": imported,
+            "skipped": already_imported,
+            "facts_created": total_facts,
+        }));
+    }
+
+    Ok(())
+}
+
+struct SessionMeta {
+    session_id: String,
+    project: String,
+    date: String,
+    user_messages: Vec<String>,
+    user_message_count: usize,
+    interesting_content: Vec<String>,
+}
+
+fn parse_session_metadata(path: &std::path::Path) -> SessionMeta {
+    let session_id = path.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    let mut project = String::new();
+    let mut date = String::new();
+    let mut user_messages: Vec<String> = Vec::new();
+    let mut interesting_content: Vec<String> = Vec::new();
+
+    if let Ok(file) = std::fs::File::open(path) {
+        let reader = std::io::BufReader::new(file);
+        use std::io::BufRead;
+        for line in reader.lines().take(500) {
+            let line = match line { Ok(l) => l, Err(_) => continue };
+            let v: serde_json::Value = match serde_json::from_str(&line) { Ok(v) => v, Err(_) => continue };
+
+            if project.is_empty() {
+                if let Some(cwd) = v.get("cwd").and_then(|v| v.as_str()) {
+                    project = extract_project_name(cwd);
+                }
+            }
+            if date.is_empty() {
+                if let Some(ts) = v.get("timestamp").and_then(|v| v.as_str()) {
+                    date = ts.get(..10).unwrap_or(ts).to_string();
+                }
+            }
+
+            let msg_type = v.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+            if msg_type == "user" {
+                if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
+                    let text = match content {
+                        serde_json::Value::String(s) => s.clone(),
+                        serde_json::Value::Array(arr) => {
+                            arr.iter()
+                                .filter_map(|c| {
+                                    if c.get("type").and_then(|t| t.as_str()) == Some("text") {
+                                        c.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())
+                                    } else { None }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                        _ => String::new(),
+                    };
+                    if !text.is_empty()
+                        && !text.starts_with("<local-command")
+                        && !text.starts_with("<system-reminder")
+                        && !text.starts_with("<teammate-message")
+                        && !text.starts_with("<command-")
+                    {
+                        let truncated = if text.len() > 500 { text[..500].to_string() } else { text };
+                        user_messages.push(truncated);
+                    }
+                }
+            }
+
+            if msg_type == "assistant" {
+                if let Some(content) = v.get("message").and_then(|m| m.get("content")).and_then(|c| c.as_array()) {
+                    for block in content {
+                        if block.get("type").and_then(|t| t.as_str()) == Some("text") {
+                            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                                let lower = text.to_lowercase();
+                                let is_interesting = ["decided", "chose", "bug", "fix", "error",
+                                    "prefer", "recommend", "pattern", "convention", "approach",
+                                    "architecture", "design", "important", "critical"]
+                                    .iter()
+                                    .any(|kw| lower.contains(kw));
+                                if is_interesting && text.len() > 50 && text.len() < 3000 {
+                                    interesting_content.push(text.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let user_message_count = user_messages.len();
+    interesting_content.truncate(3);
+
+    SessionMeta { session_id, project, date, user_messages, user_message_count, interesting_content }
+}
+
+fn extract_project_name(cwd: &str) -> String {
+    let path = std::path::Path::new(cwd);
+    let components: Vec<&str> = path.components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+
+    for (i, c) in components.iter().enumerate() {
+        if *c == "development" || *c == "projects" || *c == ".worktrees" {
+            if i + 1 < components.len() {
+                return components[i + 1..].join("-");
+            }
+        }
+    }
+
+    if components.len() >= 2 {
+        components[components.len() - 2..].join("-")
+    } else {
+        components.last().unwrap_or(&"unknown").to_string()
+    }
+}
+
+fn build_session_summary(meta: &SessionMeta) -> String {
+    if meta.user_messages.is_empty() {
+        return String::new();
+    }
+
+    let mut summary = format!("[Session {}] Project: {}\nUser requests:", meta.date, meta.project);
+
+    for msg in meta.user_messages.iter().take(5) {
+        let clean = msg.trim().replace('\n', " ").replace("  ", " ");
+        let truncated = if clean.len() > 200 { &clean[..200] } else { &clean };
+        summary.push_str(&format!("\n- {}", truncated));
+    }
+
+    if meta.user_messages.len() > 5 {
+        summary.push_str(&format!("\n- ... and {} more requests", meta.user_messages.len() - 5));
+    }
+
+    summary
+}
+
+// ---------------------------------------------------------------------------
 // forget
 // ---------------------------------------------------------------------------
 

@@ -92,6 +92,9 @@ fn main() {
 
         Command::SessionContext { ref query } => commands::cmd_session_context(&ctx, query.as_deref()),
 
+        Command::ImportSessions { ref dir, ref since, dry_run, skip_llm } =>
+            commands::cmd_import_sessions(&ctx, dir.as_deref(), since.as_deref(), dry_run, skip_llm),
+
         Command::Hooks { ref action, ref config_dir } => commands::cmd_hooks(&ctx, action, config_dir.as_deref()),
 
         Command::Dashboard { port } => commands::cmd_dashboard(&ctx, port),
