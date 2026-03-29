@@ -2,3 +2,5 @@
 *.onnx
 tmp/
 config.json
+dashboard/node_modules/
+dashboard/build/

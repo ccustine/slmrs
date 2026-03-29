@@ -43,12 +43,14 @@ The Rust module structure mirrors the Python package layout. Every `.rs` file ha
 | `compliance` | `compliance/*.py` | EU AI Act, GDPR, lifecycle, retention |
 | `llm` | `llm/backbone.py`, `core/embeddings.py` | Multi-provider LLM client, embedding service |
 | `mcp` | `mcp/server.py`, `tools_*.py` | MCP server (28 tools via rmcp) |
-| `cli` | `cli/main.py`, `commands.py`, `json_output.py` | CLI (14 subcommands) |
+| `engine` | `core/engine.py` | Unified store/recall orchestrator |
+| `server` | `server/api.py`, `server/ws.py`, `infra/event_bus.py` | Axum web dashboard, REST API, WebSocket, event bus |
+| `cli` | `cli/main.py`, `commands.py`, `json_output.py` | CLI (25 subcommands) |
 
 ### Key Architecture Differences from Python
 
-- Python's `MemoryEngine` (core/engine.py) is a monolithic orchestrator. Rust splits it: `encoding/pipeline.rs` (store path), `retrieval/engine.rs` (recall path), `mcp/server.rs` Engine struct (state holder).
-- Python uses a subprocess for embeddings (keeps main process < 60MB). Rust will use in-process ONNX via the `ort` crate (validated in `spikes/onnx_inference.rs`).
+- Python's `MemoryEngine` (core/engine.py) is a monolithic orchestrator. Rust has a unified `engine.rs` orchestrator that both CLI and MCP share, with encoding/pipeline.rs (store path) and retrieval/engine.rs (recall path) as lower-level modules.
+- Python uses a subprocess for embeddings (keeps main process < 60MB). Rust uses in-process ONNX via the `ort` crate for local embeddings, plus cloud and Ollama providers.
 - Python uses FastMCP; Rust uses rmcp with `#[tool]` macros.
 - Schemas are compatible - both Python and Rust can read the same SQLite tables.
 
@@ -84,7 +86,7 @@ The MCP server runs via `slmrs mcp` (stdio transport). Plugin configuration for 
 | B | Smart Local | Ollama (default: llama3.2) | Local ONNX | Compliant |
 | C | Full Power | Cloud (OpenAI/Anthropic/Azure) | Cloud | Not compliant |
 
-Currently only Mode A is fully functional. Mode B/C require LLM and embedding integration.
+All three modes are functional. Mode B/C add LLM-based fact extraction, agentic multi-hop retrieval, and cross-encoder reranking.
 
 ## Porting Guidelines
 
@@ -108,18 +110,17 @@ When porting new features or fixes from upstream:
 
 These Python modules have no Rust equivalent yet:
 
-- **Embeddings**: subprocess worker, cloud embeddings (ONNX spike complete)
 - **Encoding**: observation_builder, scene_builder, foresight
-- **Retrieval**: ANN index, agentic retrieval (Mode C), profile_channel
+- **Retrieval**: ANN index, profile_channel
 - **Learning**: ML ranker (LightGBM), features, engagement, cross-project, 6+ more
 - **Trust**: trust gates, burst detection
 - **Compliance**: hash-chain audit, ABAC, scheduler
-- **Server**: REST API + dashboard UI (14 route modules)
-- **Infra**: caching, event bus, webhooks, backup
-- **Hooks**: auto_capture, auto_recall, IDE connector, rules engine
+- **Server**: dashboard frontend UI (backend REST routes are done)
+- **Infra**: caching, webhooks
+- **Hooks**: auto_capture, auto_recall, rules engine
 - **Attribution**: mathematical DNA, signing, watermarking
-- **CLI**: setup wizard, forget, connect, audit, dashboard, warmup, doctor
-- **Core**: ProfileManager, AgentRegistry, maintenance, summarizer, Fisher-Langevin coupling
+- **CLI**: setup wizard, audit
+- **Core**: AgentRegistry, maintenance, summarizer, Fisher-Langevin coupling
 
 ## Code Style
 
