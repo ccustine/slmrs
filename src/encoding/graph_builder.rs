@@ -1,7 +1,23 @@
 //! Knowledge graph construction - builds edges between AtomicFacts.
 //!
-//! Edge types: ENTITY (shared entity), TEMPORAL (exp-decay, 1-week window),
-//! CAUSAL (causal markers). SEMANTIC edges require embeddings (Mode B/C).
+//! Python source: encoding/graph_builder.py
+//!
+//! GraphBuilder struct -> class GraphBuilder (encoding/graph_builder.py)
+//!
+//! Key methods:
+//!   build_edges()         -> build_edges() - orchestrator for all edge types
+//!   build_entity_edges()  -> inline in build_edges() - shared canonical entities
+//!   build_temporal_edges() -> inline in build_edges() - exp-decay, 1-week window
+//!   build_causal_edges()  -> inline in build_edges() - causal language markers
+//!
+//! Edge types (3 of 4 from Python):
+//!   ENTITY:   shared canonical entity, weight 1.0
+//!   TEMPORAL: exp-decay within 168h (1 week), bidirectional
+//!   CAUSAL:   causal markers ("because", "led to", etc.), weight 0.8
+//!   SEMANTIC: ANN similarity > 0.7 (Python only, requires embeddings - not ported)
+//!
+//! Constants match Python:
+//!   TEMPORAL_MAX_HOURS=168.0, CAUSAL_WEIGHT=0.8, ENTITY_WEIGHT=1.0
 
 use chrono::NaiveDate;
 use once_cell::sync::Lazy;
@@ -11,6 +27,7 @@ use std::collections::HashSet;
 use crate::models::{AtomicFact, EdgeType, GraphEdge, new_id, now_iso};
 
 /// Maximum temporal window in hours (1 week).
+/// SYNC: must match _TEMPORAL_MAX_HOURS in Python encoding/graph_builder.py
 const TEMPORAL_MAX_HOURS: f64 = 168.0;
 
 /// Exponential decay constant in days.
@@ -20,6 +37,7 @@ const TEMPORAL_DECAY_DAYS: f64 = 30.0;
 const ENTITY_WEIGHT: f64 = 1.0;
 
 /// Causal edge weight.
+/// SYNC: must match _CAUSAL_WEIGHT in Python encoding/graph_builder.py
 const CAUSAL_WEIGHT: f64 = 0.8;
 
 /// Causal cue patterns.

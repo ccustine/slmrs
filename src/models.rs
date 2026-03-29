@@ -1,7 +1,36 @@
-//! SuperLocalMemory V3 - Data Models
+//! Data models - all core types for the memory system.
 //!
-//! All core types for the memory system. Profile-scoped by design.
-//! Every model that persists to DB includes profile_id.
+//! Python source: storage/models.py
+//!
+//! Enums:
+//!   FactType, EdgeType, ConsolidationActionType, MemoryLifecycle, SignalType, Mode
+//!   -> Python Enum classes at storage/models.py lines 20-80
+//!
+//! Structs:
+//!   Profile            -> class Profile (storage/models.py)
+//!   MemoryRecord       -> class MemoryRecord (storage/models.py)
+//!   AtomicFact         -> class AtomicFact (storage/models.py) - primary retrieval unit
+//!   CanonicalEntity    -> class CanonicalEntity (storage/models.py)
+//!   EntityAlias        -> class EntityAlias (storage/models.py)
+//!   EntityProfile      -> class EntityProfile (storage/models.py)
+//!   MemoryScene        -> class MemoryScene (storage/models.py) - EverMemOS MemScene pattern
+//!   TemporalEvent      -> class TemporalEvent (storage/models.py)
+//!   GraphEdge          -> class GraphEdge (storage/models.py)
+//!   ConsolidationAction -> class ConsolidationAction (storage/models.py)
+//!   TrustScore         -> class TrustScore (storage/models.py)
+//!   ProvenanceRecord   -> class ProvenanceRecord (storage/models.py)
+//!   FeedbackRecord     -> class FeedbackRecord (storage/models.py)
+//!   BehavioralPattern  -> class BehavioralPattern (storage/models.py)
+//!   ActionOutcome      -> class ActionOutcome (storage/models.py)
+//!   ComplianceAuditEntry -> class ComplianceAuditEntry (storage/models.py)
+//!   RetrievalResult    -> class RetrievalResult (storage/models.py) - runtime only
+//!   RecallResponse     -> class RecallResponse (storage/models.py) - runtime only
+//!
+//! Helpers:
+//!   new_id()  -> _new_id() in storage/models.py (UUID hex[:16])
+//!   now_iso() -> _now() in storage/models.py (ISO-8601 UTC)
+//!
+//! Every model that persists to DB includes profile_id for multi-user isolation.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

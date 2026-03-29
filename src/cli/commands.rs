@@ -1,39 +1,65 @@
-//! CLI command implementations.
+//! Command handler implementations.
 //!
-//! Each function handles one CLI command, outputting text or JSON.
+//! Python source: cli/commands.py
+//!
+//! CmdCtx struct -> execution context (config + DB + profile, built per command)
+//!
+//! Command handlers:
+//!   cmd_remember() -> cmd_remember() in cli/commands.py
+//!   cmd_recall()   -> cmd_recall() in cli/commands.py
+//!   cmd_search()   -> cmd_search() in cli/commands.py
+//!   cmd_status()   -> cmd_status() in cli/commands.py
+//!   cmd_mode()     -> cmd_mode() in cli/commands.py
+//!   cmd_profile()  -> cmd_profile() in cli/commands.py
+//!   cmd_health()   -> cmd_health() in cli/commands.py
+//!   cmd_version()  -> handled inline in cli/main.py
+//!   cmd_export()   -> cmd_export() in cli/commands.py (GDPR Art. 15)
+//!   cmd_compact()  -> cmd_compact() in cli/commands.py
+//!   cmd_list()     -> cmd_list() in cli/commands.py
+//!   cmd_delete()   -> cmd_delete() in cli/commands.py
+//!   cmd_trace()    -> cmd_trace() in cli/commands.py
+//!   cmd_connect()  -> cmd_connect() in cli/commands.py -> IDEConnector
+//!   cmd_doctor()   -> cmd_doctor() in cli/commands.py
+//!   cmd_forget()   -> cmd_forget() in cli/commands.py
+//!   cmd_update()   -> cmd_update() in cli/commands.py
+//!   cmd_observe()  -> cmd_observe() in cli/commands.py
+//!   cmd_session_context() -> cmd_session_context() in cli/commands.py
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::json;
 
 use crate::config::{self, SLMConfig};
+use crate::engine::MemoryEngine;
 use crate::models::Mode;
 use crate::storage::database::DatabaseManager;
 
 use super::output::{json_error, json_success, json_success_with_actions, NextAction};
 
 /// Shared context passed to every command handler.
+///
+/// Wraps MemoryEngine so CLI and MCP share the same store/recall logic.
 pub struct CmdCtx {
-    pub config: SLMConfig,
-    pub db: DatabaseManager,
+    pub engine: MemoryEngine,
     pub json: bool,
-    pub profile_id: String,
 }
 
 impl CmdCtx {
     pub fn new(profile_override: Option<&str>) -> Result<Self> {
-        let config = SLMConfig::load(None)?;
-        let profile_id = profile_override
-            .unwrap_or(&config.active_profile)
-            .to_string();
-        let db_path = config.resolved_db_path();
-        let db = DatabaseManager::new(&db_path)?;
+        let mut config = SLMConfig::load(None)?;
+        if let Some(profile) = profile_override {
+            config.active_profile = profile.to_string();
+        }
+        let engine = MemoryEngine::initialize(config)?;
         Ok(Self {
-            config,
-            db,
+            engine,
             json: false,
-            profile_id,
         })
     }
+
+    // Convenience accessors to avoid changing every call site at once
+    pub fn config(&self) -> &SLMConfig { &self.engine.config }
+    pub fn db(&self) -> &DatabaseManager { &self.engine.db }
+    pub fn profile_id(&self) -> &str { &self.engine.profile_id }
 }
 
 // ---------------------------------------------------------------------------
@@ -50,7 +76,7 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
     // Insert parent memory record first (FK constraint)
     let memory = MemoryRecord {
         memory_id: memory_id.clone(),
-        profile_id: ctx.profile_id.clone(),
+        profile_id: ctx.profile_id().to_string(),
         content: content.to_string(),
         session_id: session_id.clone(),
         speaker: String::new(),
@@ -59,12 +85,12 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
         created_at: now_iso(),
         metadata: Default::default(),
     };
-    ctx.db.store_memory(&memory)?;
+    ctx.db().store_memory(&memory)?;
 
     let fact = AtomicFact {
         fact_id: fact_id.clone(),
         memory_id,
-        profile_id: ctx.profile_id.clone(),
+        profile_id: ctx.profile_id().to_string(),
         content: content.to_string(),
         fact_type: FactType::Semantic,
         entities: Vec::new(),
@@ -90,10 +116,10 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
         created_at: now_iso(),
     };
 
-    ctx.db.store_fact(&fact)?;
+    ctx.db().store_fact(&fact)?;
 
     // Update FTS index
-    let _ = ctx.db.update_fact_content(&fact_id, content);
+    let _ = ctx.db().update_fact_content(&fact_id, content);
 
     if ctx.json {
         json_success_with_actions(
@@ -125,17 +151,20 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
 // ---------------------------------------------------------------------------
 
 pub fn cmd_recall(ctx: &CmdCtx, query: &str, limit: i64) -> Result<()> {
-    let facts = ctx.db.search_fts(query, limit)?;
+    let rt = tokio::runtime::Runtime::new()?;
+    let rr = ctx.engine.recall(query, limit as usize, &rt.handle())?;
+
+    let top_k = (limit as usize).min(rr.response.results.len());
 
     if ctx.json {
-        let items: Vec<_> = facts
+        let items: Vec<_> = rr.response.results[..top_k]
             .iter()
-            .enumerate()
-            .map(|(i, f)| {
+            .map(|r| {
                 json!({
-                    "fact_id": f.fact_id,
-                    "content": f.content,
-                    "score": 1.0 - (i as f64 * 0.05),
+                    "fact_id": r.fact.fact_id,
+                    "content": r.fact.content,
+                    "score": (r.score * 10000.0).round() / 10000.0,
+                    "channel_scores": r.channel_scores,
                 })
             })
             .collect();
@@ -143,24 +172,34 @@ pub fn cmd_recall(ctx: &CmdCtx, query: &str, limit: i64) -> Result<()> {
             "recall",
             json!({
                 "results": items,
-                "count": facts.len(),
-                "query_type": "fts",
+                "count": top_k,
+                "retrieval_mode": rr.retrieval_mode,
+                "query_type": rr.response.query_type,
+                "channel_weights": rr.response.channel_weights,
+                "retrieval_time_ms": (rr.response.retrieval_time_ms * 100.0).round() / 100.0,
+                "has_semantic": rr.has_semantic,
             }),
             vec![NextAction {
                 command: "slm list --json".into(),
                 description: "List recent memories".into(),
             }],
         );
-    } else if facts.is_empty() {
+    } else if rr.response.results.is_empty() {
         println!("No memories found.");
     } else {
-        for (i, f) in facts.iter().enumerate() {
-            let preview = if f.content.len() > 120 {
-                &f.content[..120]
+        println!("Query type: {} | Mode: {} | Channels: {} | {:.1}ms",
+            rr.response.query_type,
+            rr.retrieval_mode,
+            if rr.has_semantic { "semantic+bm25+entity+temporal" } else { "bm25+entity+temporal" },
+            rr.response.retrieval_time_ms,
+        );
+        for (i, r) in rr.response.results[..top_k].iter().enumerate() {
+            let preview = if r.fact.content.len() > 120 {
+                &r.fact.content[..120]
             } else {
-                &f.content
+                &r.fact.content
             };
-            println!("  {}. {}", i + 1, preview);
+            println!("  {}. [{:.3}] {}", i + 1, r.score, preview);
         }
     }
     Ok(())
@@ -171,7 +210,7 @@ pub fn cmd_recall(ctx: &CmdCtx, query: &str, limit: i64) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_search(ctx: &CmdCtx, query: &str, limit: i64) -> Result<()> {
-    let facts = ctx.db.search_fts(query, limit)?;
+    let facts = ctx.db().search_fts(query, limit)?;
 
     if ctx.json {
         let items: Vec<_> = facts
@@ -206,17 +245,17 @@ pub fn cmd_search(ctx: &CmdCtx, query: &str, limit: i64) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_status(ctx: &CmdCtx) -> Result<()> {
-    let db_size = ctx.db.db_size_mb()?;
-    let fact_count = ctx.db.get_fact_count(&ctx.profile_id)?;
+    let db_size = ctx.db().db_size_mb()?;
+    let fact_count = ctx.db().get_fact_count(&ctx.profile_id())?;
 
     if ctx.json {
         json_success_with_actions(
             "status",
             json!({
-                "mode": ctx.config.mode.as_str().to_uppercase(),
-                "provider": if ctx.config.llm.provider.is_empty() { "none" } else { &ctx.config.llm.provider },
-                "profile": ctx.profile_id,
-                "base_dir": ctx.config.base_dir.display().to_string(),
+                "mode": ctx.config().mode.as_str().to_uppercase(),
+                "provider": if ctx.config().llm.provider.is_empty() { "none" } else { &ctx.config().llm.provider },
+                "profile": ctx.profile_id(),
+                "base_dir": ctx.config().base_dir.display().to_string(),
                 "db_size_mb": (db_size * 100.0).round() / 100.0,
                 "fact_count": fact_count,
             }),
@@ -233,17 +272,17 @@ pub fn cmd_status(ctx: &CmdCtx) -> Result<()> {
         );
     } else {
         println!("SuperLocalMemory V3");
-        println!("  Mode: {}", ctx.config.mode.as_str().to_uppercase());
+        println!("  Mode: {}", ctx.config().mode.as_str().to_uppercase());
         println!(
             "  Provider: {}",
-            if ctx.config.llm.provider.is_empty() {
+            if ctx.config().llm.provider.is_empty() {
                 "none"
             } else {
-                &ctx.config.llm.provider
+                &ctx.config().llm.provider
             }
         );
-        println!("  Profile: {}", ctx.profile_id);
-        println!("  Base dir: {}", ctx.config.base_dir.display());
+        println!("  Profile: {}", ctx.profile_id());
+        println!("  Base dir: {}", ctx.config().base_dir.display());
         println!("  DB size: {:.2} MB", db_size);
         println!("  Facts: {}", fact_count);
     }
@@ -288,7 +327,7 @@ pub fn cmd_mode(ctx: &CmdCtx, action: Option<&str>, value: Option<&str>) -> Resu
         if ctx.json {
             json_success_with_actions(
                 "mode",
-                json!({ "current_mode": ctx.config.mode.as_str().to_uppercase() }),
+                json!({ "current_mode": ctx.config().mode.as_str().to_uppercase() }),
                 vec![
                     NextAction {
                         command: "slm mode set a --json".into(),
@@ -301,7 +340,7 @@ pub fn cmd_mode(ctx: &CmdCtx, action: Option<&str>, value: Option<&str>) -> Resu
                 ],
             );
         } else {
-            println!("Current mode: {}", ctx.config.mode.as_str().to_uppercase());
+            println!("Current mode: {}", ctx.config().mode.as_str().to_uppercase());
         }
         Ok(())
     }
@@ -312,15 +351,15 @@ fn cmd_mode_set(ctx: &CmdCtx, mode_str: &str) -> Result<()> {
         .parse()
         .map_err(|_| anyhow::anyhow!("Invalid mode: {}. Use a, b, or c.", mode_str))?;
 
-    let old_mode = ctx.config.mode.as_str().to_uppercase();
+    let old_mode = ctx.config().mode.as_str().to_uppercase();
     let updated = SLMConfig::for_mode(
         new_mode,
-        Some(&ctx.config.base_dir),
+        Some(&ctx.config().base_dir),
         config::ForModeOpts {
-            llm_provider: ctx.config.llm.provider.clone(),
-            llm_model: ctx.config.llm.model.clone(),
-            llm_api_key: ctx.config.llm.api_key.clone(),
-            llm_api_base: ctx.config.llm.api_base.clone(),
+            llm_provider: ctx.config().llm.provider.clone(),
+            llm_model: ctx.config().llm.model.clone(),
+            llm_api_key: ctx.config().llm.api_key.clone(),
+            llm_api_base: ctx.config().llm.api_base.clone(),
             ..Default::default()
         },
     );
@@ -352,7 +391,7 @@ pub fn cmd_profile(ctx: &CmdCtx, action: &str, name: Option<&str>) -> Result<()>
     match action {
         "list" => {
             // List all profiles by checking the DB profiles table
-            let default_profile = ctx.db.get_profile(&ctx.profile_id)?;
+            let default_profile = ctx.db().get_profile(&ctx.profile_id())?;
             let profiles = if let Some(p) = default_profile {
                 vec![json!({
                     "profile_id": p.profile_id,
@@ -360,8 +399,8 @@ pub fn cmd_profile(ctx: &CmdCtx, action: &str, name: Option<&str>) -> Result<()>
                 })]
             } else {
                 vec![json!({
-                    "profile_id": ctx.profile_id,
-                    "name": ctx.profile_id,
+                    "profile_id": ctx.profile_id(),
+                    "name": ctx.profile_id(),
                 })]
             };
 
@@ -387,9 +426,9 @@ pub fn cmd_profile(ctx: &CmdCtx, action: &str, name: Option<&str>) -> Result<()>
         }
         "get" => {
             if ctx.json {
-                json_success("profile", json!({ "active_profile": ctx.profile_id }));
+                json_success("profile", json!({ "active_profile": ctx.profile_id() }));
             } else {
-                println!("Active profile: {}", ctx.profile_id);
+                println!("Active profile: {}", ctx.profile_id());
             }
         }
         "set" => {
@@ -418,16 +457,98 @@ pub fn cmd_profile(ctx: &CmdCtx, action: &str, name: Option<&str>) -> Result<()>
                 println!("Switched to profile: {}", profile_name);
             }
         }
+        "delete" => {
+            let profile_name = match name {
+                Some(n) => n,
+                None => {
+                    if ctx.json {
+                        json_error("profile", "MISSING_NAME", "Profile name required");
+                    } else {
+                        eprintln!("Usage: slm profile delete <name>");
+                    }
+                    return Ok(());
+                }
+            };
+
+            if profile_name == "default" {
+                if ctx.json {
+                    json_error("profile", "CANNOT_DELETE_DEFAULT", "Cannot delete the default profile");
+                } else {
+                    eprintln!("Cannot delete the default profile.");
+                }
+                return Ok(());
+            }
+
+            let deleted = ctx.db().delete_profile(profile_name)?;
+
+            if ctx.json {
+                if deleted {
+                    json_success(
+                        "profile",
+                        json!({ "action": "deleted", "profile": profile_name }),
+                    );
+                } else {
+                    json_error("profile", "NOT_FOUND", &format!("Profile '{}' not found", profile_name));
+                }
+            } else if deleted {
+                println!("Deleted profile: {}", profile_name);
+            } else {
+                eprintln!("Profile '{}' not found.", profile_name);
+            }
+        }
+        "rename" => {
+            let (old_name, new_name) = match name {
+                Some(n) if n.contains(' ') => {
+                    let parts: Vec<&str> = n.splitn(2, ' ').collect();
+                    (parts[0], parts[1])
+                }
+                _ => {
+                    if ctx.json {
+                        json_error("profile", "INVALID_ARGS", "Usage: slm profile rename <old_name> <new_name>");
+                    } else {
+                        eprintln!("Usage: slm profile rename <old_name> <new_name>");
+                    }
+                    return Ok(());
+                }
+            };
+
+            match ctx.db().rename_profile(old_name, new_name) {
+                Ok(true) => {
+                    if ctx.json {
+                        json_success(
+                            "profile",
+                            json!({ "action": "renamed", "old_profile": old_name, "new_profile": new_name }),
+                        );
+                    } else {
+                        println!("Renamed profile '{}' to '{}'.", old_name, new_name);
+                    }
+                }
+                Ok(false) => {
+                    if ctx.json {
+                        json_error("profile", "NOT_FOUND", &format!("Profile '{}' not found", old_name));
+                    } else {
+                        eprintln!("Profile '{}' not found.", old_name);
+                    }
+                }
+                Err(e) => {
+                    if ctx.json {
+                        json_error("profile", "RENAME_FAILED", &e.to_string());
+                    } else {
+                        eprintln!("Rename failed: {}", e);
+                    }
+                }
+            }
+        }
         other => {
             if ctx.json {
                 json_error(
                     "profile",
                     "INVALID_ACTION",
-                    &format!("Unknown action: {}. Use get, set, or list.", other),
+                    &format!("Unknown action: {}. Use get, set, list, delete, or rename.", other),
                 );
             } else {
                 eprintln!(
-                    "Unknown action: {}. Use get, set, or list.",
+                    "Unknown action: {}. Use get, set, list, delete, or rename.",
                     other
                 );
             }
@@ -441,7 +562,7 @@ pub fn cmd_profile(ctx: &CmdCtx, action: &str, name: Option<&str>) -> Result<()>
 // ---------------------------------------------------------------------------
 
 pub fn cmd_health(ctx: &CmdCtx) -> Result<()> {
-    let facts = ctx.db.get_facts_by_profile(&ctx.profile_id, 100_000)?;
+    let facts = ctx.db().get_facts_by_profile(&ctx.profile_id(), 100_000)?;
     let total = facts.len();
     let fisher_count = facts.iter().filter(|f| f.fisher_mean.is_some()).count();
     let langevin_count = facts
@@ -456,7 +577,7 @@ pub fn cmd_health(ctx: &CmdCtx) -> Result<()> {
                 "total_facts": total,
                 "similarity_indexed": fisher_count,
                 "lifecycle_positioned": langevin_count,
-                "mode": ctx.config.mode.as_str().to_uppercase(),
+                "mode": ctx.config().mode.as_str().to_uppercase(),
             }),
             vec![
                 NextAction {
@@ -476,7 +597,7 @@ pub fn cmd_health(ctx: &CmdCtx) -> Result<()> {
         println!("  Langevin positioned: {}/{}", langevin_count, total);
         println!(
             "  Mode: {}",
-            ctx.config.mode.as_str().to_uppercase()
+            ctx.config().mode.as_str().to_uppercase()
         );
     }
     Ok(())
@@ -487,7 +608,7 @@ pub fn cmd_health(ctx: &CmdCtx) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_version(ctx: &CmdCtx) -> Result<()> {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::build_version();
     if ctx.json {
         json_success("version", json!({ "version": version }));
     } else {
@@ -501,11 +622,11 @@ pub fn cmd_version(ctx: &CmdCtx) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_export(ctx: &CmdCtx) -> Result<()> {
-    let facts = ctx.db.get_facts_by_profile(&ctx.profile_id, 100_000)?;
-    let entities = ctx.db.get_entities_by_profile(&ctx.profile_id)?;
+    let facts = ctx.db().get_facts_by_profile(&ctx.profile_id(), 100_000)?;
+    let entities = ctx.db().get_entities_by_profile(&ctx.profile_id())?;
 
     let export_data = json!({
-        "profile_id": ctx.profile_id,
+        "profile_id": ctx.profile_id(),
         "export_date": crate::models::now_iso(),
         "facts": facts.iter().map(|f| json!({
             "fact_id": f.fact_id,
@@ -540,7 +661,7 @@ pub fn cmd_export(ctx: &CmdCtx) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_compact(ctx: &CmdCtx, dry_run: bool) -> Result<()> {
-    let facts = ctx.db.get_facts_by_profile(&ctx.profile_id, 100_000)?;
+    let facts = ctx.db().get_facts_by_profile(&ctx.profile_id(), 100_000)?;
     let archived: Vec<_> = facts
         .iter()
         .filter(|f| f.lifecycle == crate::models::MemoryLifecycle::Archived)
@@ -565,7 +686,7 @@ pub fn cmd_compact(ctx: &CmdCtx, dry_run: bool) -> Result<()> {
     } else {
         let count = archived.len();
         for f in &archived {
-            ctx.db.delete_fact(&f.fact_id)?;
+            ctx.db().delete_fact(&f.fact_id)?;
         }
         println!(
             "Compacted {} archived facts. {} facts remain.",
@@ -581,7 +702,7 @@ pub fn cmd_compact(ctx: &CmdCtx, dry_run: bool) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_list(ctx: &CmdCtx, limit: i64) -> Result<()> {
-    let facts = ctx.db.get_facts_by_profile(&ctx.profile_id, limit)?;
+    let facts = ctx.db().get_facts_by_profile(&ctx.profile_id(), limit)?;
 
     if ctx.json {
         let items: Vec<_> = facts
@@ -631,7 +752,7 @@ pub fn cmd_list(ctx: &CmdCtx, limit: i64) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_delete(ctx: &CmdCtx, fact_id: &str, yes: bool) -> Result<()> {
-    let fact = ctx.db.get_fact_by_id(fact_id)?;
+    let fact = ctx.db().get_fact_by_id(fact_id)?;
 
     match fact {
         None => {
@@ -668,7 +789,7 @@ pub fn cmd_delete(ctx: &CmdCtx, fact_id: &str, yes: bool) -> Result<()> {
                     println!("Use --yes to confirm deletion.");
                 }
             } else {
-                ctx.db.delete_fact(fact_id)?;
+                ctx.db().delete_fact(fact_id)?;
                 if ctx.json {
                     json_success_with_actions(
                         "delete",
@@ -692,17 +813,24 @@ pub fn cmd_delete(ctx: &CmdCtx, fact_id: &str, yes: bool) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 pub fn cmd_trace(ctx: &CmdCtx, query: &str) -> Result<()> {
-    let facts = ctx.db.search_fts(query, 5)?;
+    let rt = tokio::runtime::Runtime::new()?;
+    let rr = ctx.engine.recall(query, 10, &rt.handle())?;
+
+    let top_k = 10.min(rr.response.results.len());
 
     if ctx.json {
-        let items: Vec<_> = facts
+        let items: Vec<_> = rr.response.results[..top_k]
             .iter()
-            .enumerate()
-            .map(|(i, f)| {
+            .map(|r| {
                 json!({
-                    "fact_id": f.fact_id,
-                    "content": if f.content.len() > 200 { &f.content[..200] } else { &f.content },
-                    "score": 1.0 - (i as f64 * 0.1),
+                    "fact_id": r.fact.fact_id,
+                    "content": r.fact.content,
+                    "score": (r.score * 10000.0).round() / 10000.0,
+                    "confidence": r.confidence,
+                    "trust_score": r.trust_score,
+                    "channel_scores": r.channel_scores,
+                    "fact_type": r.fact.fact_type.as_str(),
+                    "lifecycle": r.fact.lifecycle.as_str(),
                 })
             })
             .collect();
@@ -710,9 +838,14 @@ pub fn cmd_trace(ctx: &CmdCtx, query: &str) -> Result<()> {
             "trace",
             json!({
                 "query": query,
-                "query_type": "fts",
+                "retrieval_mode": rr.retrieval_mode,
+                "query_type": rr.response.query_type,
                 "results": items,
-                "count": facts.len(),
+                "count": top_k,
+                "channel_weights": rr.response.channel_weights,
+                "retrieval_time_ms": (rr.response.retrieval_time_ms * 100.0).round() / 100.0,
+                "has_semantic": rr.has_semantic,
+                "total_candidates": rr.response.total_candidates,
             }),
             vec![NextAction {
                 command: "slm recall '<query>' --json".into(),
@@ -721,15 +854,1059 @@ pub fn cmd_trace(ctx: &CmdCtx, query: &str) -> Result<()> {
         );
     } else {
         println!("Query: {}", query);
-        println!("Results: {}", facts.len());
-        for (i, f) in facts.iter().enumerate() {
-            let preview = if f.content.len() > 100 {
-                &f.content[..100]
+        println!("Type: {} | Mode: {} | Semantic: {} | Candidates: {} | {:.1}ms",
+            rr.response.query_type,
+            rr.retrieval_mode,
+            if rr.has_semantic { "yes" } else { "no" },
+            rr.response.total_candidates,
+            rr.response.retrieval_time_ms,
+        );
+        println!("Weights: {:?}", rr.response.channel_weights);
+        println!();
+        for (i, r) in rr.response.results[..top_k].iter().enumerate() {
+            let preview = if r.fact.content.len() > 100 {
+                &r.fact.content[..100]
             } else {
-                &f.content
+                &r.fact.content
             };
-            println!("\n  {}. {}", i + 1, preview);
+            println!("  {}. [{:.4}] {} ({})", i + 1, r.score, preview, r.fact.fact_type);
+            if !r.channel_scores.is_empty() {
+                let scores: Vec<String> = r.channel_scores.iter()
+                    .map(|(k, v)| format!("{}={:.3}", k, v))
+                    .collect();
+                println!("     channels: {}", scores.join(", "));
+            }
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// warmup
+// ---------------------------------------------------------------------------
+
+/// Download ONNX models for local embedding and reranking.
+///
+/// Python source: cmd_warmup() in cli/commands.py
+///
+/// Downloads from HuggingFace:
+///   - nomic-ai/nomic-embed-text-v1.5 (ONNX, ~137MB quantized)
+///   - Tokenizer for the embedding model
+///
+/// Files are stored in ~/.slmrs/models/<model-name>/
+pub fn cmd_warmup(ctx: &CmdCtx) -> Result<()> {
+    let rt = tokio::runtime::Runtime::new()?;
+
+    println!("slmrs - Model Warmup");
+    println!("====================");
+    println!();
+
+    let models_dir = crate::config::default_base_dir().join("models");
+    std::fs::create_dir_all(&models_dir)?;
+
+    // Model definitions: (display_name, hf_repo, subdir, files)
+    let models: Vec<ModelDownload> = vec![
+        ModelDownload {
+            name: "nomic-embed-text-v1.5 (embedding, 768d)".into(),
+            repo: "nomic-ai/nomic-embed-text-v1.5".into(),
+            local_dir: "nomic-embed-text-v1.5".into(),
+            files: vec![
+                HfFile { remote: "onnx/model_quantized.onnx".into(), local: "model.onnx".into(), size_hint: "~137MB".into() },
+                HfFile { remote: "tokenizer.json".into(), local: "tokenizer.json".into(), size_hint: "~700KB".into() },
+                HfFile { remote: "config.json".into(), local: "config.json".into(), size_hint: "~1KB".into() },
+            ],
+        },
+    ];
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
+
+    let mut all_ok = true;
+
+    for model in &models {
+        let model_dir = models_dir.join(&model.local_dir);
+        std::fs::create_dir_all(&model_dir)?;
+
+        println!("Model: {}", model.name);
+
+        let mut model_ok = true;
+        for file in &model.files {
+            let local_path = model_dir.join(&file.local);
+
+            if local_path.exists() {
+                let size = std::fs::metadata(&local_path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                println!("  [OK] {} ({:.1}MB, already downloaded)", file.local, size as f64 / 1_048_576.0);
+                continue;
+            }
+
+            let url = format!(
+                "https://huggingface.co/{}/resolve/main/{}",
+                model.repo, file.remote
+            );
+
+            print!("  Downloading {} ({})...", file.local, file.size_hint);
+            std::io::Write::flush(&mut std::io::stdout()).ok();
+
+            match rt.block_on(download_file(&client, &url, &local_path)) {
+                Ok(bytes) => {
+                    println!(" done ({:.1}MB)", bytes as f64 / 1_048_576.0);
+                }
+                Err(e) => {
+                    println!(" FAILED: {e}");
+                    model_ok = false;
+                    all_ok = false;
+                }
+            }
+        }
+
+        if model_ok {
+            // Verify the model loads
+            print!("  Verifying ONNX model...");
+            std::io::Write::flush(&mut std::io::stdout()).ok();
+            let model_path = model_dir.join("model.onnx");
+            match (|| -> Result<ort::session::Session, Box<dyn std::error::Error>> {
+                Ok(ort::session::Session::builder()?
+                    .with_intra_threads(1)?
+                    .commit_from_file(&model_path)?)
+            })() {
+                Ok(_) => println!(" OK"),
+                Err(e) => {
+                    println!(" FAILED: {e}");
+                    all_ok = false;
+                }
+            }
+        }
+
+        println!();
+    }
+
+    if all_ok {
+        println!("All models ready. Local embedding is now available for Mode A/B.");
+        println!();
+        println!("To use local embeddings, set your config:");
+        println!("  Mode A/B: embeddings will use the local ONNX model automatically.");
+        println!("  Mode C:   cloud embeddings are used (no local model needed).");
+    } else {
+        println!("Some models failed to download. Check your internet connection and try again.");
+    }
+
+    if ctx.json {
+        json_success("warmup", json!({
+            "models_dir": models_dir.to_string_lossy(),
+            "all_ok": all_ok,
+        }));
+    }
+
+    Ok(())
+}
+
+struct ModelDownload {
+    name: String,
+    repo: String,
+    local_dir: String,
+    files: Vec<HfFile>,
+}
+
+struct HfFile {
+    remote: String,
+    local: String,
+    size_hint: String,
+}
+
+async fn download_file(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &std::path::Path,
+) -> Result<u64> {
+    let resp = client.get(url).send().await?;
+
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}: {}", resp.status(), url);
+    }
+
+    let bytes = resp.bytes().await?;
+    let len = bytes.len() as u64;
+
+    // Write to temp file, then rename (atomic)
+    let tmp = dest.with_extension("tmp");
+    std::fs::write(&tmp, &bytes)?;
+    std::fs::rename(&tmp, dest)?;
+
+    Ok(len)
+}
+
+// ---------------------------------------------------------------------------
+// forget
+// ---------------------------------------------------------------------------
+
+/// Rebuild FTS5 search indexes.
+///
+/// Backs up the database first, then drops Python-created FTS5 virtual
+/// tables (incompatible with rusqlite's bundled sqlite) and recreates them.
+/// Repopulates from atomic_facts.
+pub fn cmd_rebuild_fts(ctx: &CmdCtx) -> Result<()> {
+    // Create backup before destructive operation
+    let db_path = ctx.config().resolved_db_path();
+    let backup_path = db_path.with_extension("db.pre-fts-rebuild");
+
+    print!("Backing up database to {}...", backup_path.display());
+    std::io::Write::flush(&mut std::io::stdout()).ok();
+    std::fs::copy(&db_path, &backup_path)
+        .with_context(|| format!("failed to back up database to {}", backup_path.display()))?;
+    println!(" done ({:.1}MB)", std::fs::metadata(&backup_path).map(|m| m.len() as f64 / 1_048_576.0).unwrap_or(0.0));
+
+    println!("Rebuilding FTS5 search indexes...");
+
+    match ctx.db().rebuild_fts() {
+        Ok(count) => {
+            if ctx.json {
+                json_success("rebuild-fts", json!({
+                    "facts_indexed": count,
+                    "backup": backup_path.to_string_lossy(),
+                    "status": "ok",
+                }));
+            } else {
+                println!("Done. Indexed {} facts.", count);
+                println!("FTS5 tables are now compatible with this slmrs build.");
+                println!("\nBackup saved at: {}", backup_path.display());
+                println!("You can delete it once you've verified everything works.");
+            }
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("FTS rebuild failed: {e}");
+            eprintln!("Restoring from backup...");
+            if let Err(restore_err) = std::fs::copy(&backup_path, &db_path) {
+                eprintln!("CRITICAL: Restore also failed: {restore_err}");
+                eprintln!("Manual restore: cp {} {}", backup_path.display(), db_path.display());
+            } else {
+                eprintln!("Database restored from backup.");
+            }
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// backup
+// ---------------------------------------------------------------------------
+
+/// Create a timestamped backup of the memory database.
+///
+/// Python source: infra/backup.py -> BackupManager
+pub fn cmd_backup(ctx: &CmdCtx) -> Result<()> {
+    let db_path = ctx.config().resolved_db_path();
+    let backups_dir = crate::config::default_base_dir().join("backups");
+    std::fs::create_dir_all(&backups_dir)?;
+
+    let timestamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let backup_name = format!("memory-{}.db", timestamp);
+    let backup_path = backups_dir.join(&backup_name);
+
+    print!("Backing up to {}...", backup_path.display());
+    std::io::Write::flush(&mut std::io::stdout()).ok();
+    std::fs::copy(&db_path, &backup_path)
+        .with_context(|| format!("failed to back up to {}", backup_path.display()))?;
+
+    let size_mb = std::fs::metadata(&backup_path)
+        .map(|m| m.len() as f64 / 1_048_576.0)
+        .unwrap_or(0.0);
+    println!(" done ({:.1}MB)", size_mb);
+
+    // List existing backups
+    let mut backups: Vec<String> = std::fs::read_dir(&backups_dir)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("memory-"))
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    backups.sort();
+
+    if ctx.json {
+        json_success("backup", json!({
+            "backup_path": backup_path.to_string_lossy(),
+            "size_mb": (size_mb * 100.0).round() / 100.0,
+            "total_backups": backups.len(),
+        }));
+    } else {
+        println!("Total backups: {} (in {})", backups.len(), backups_dir.display());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// forget
+// ---------------------------------------------------------------------------
+
+/// Delete memories matching a substring query.
+///
+/// Python source: cmd_forget() in cli/commands.py
+///
+/// Loads all facts for the profile and does a case-insensitive substring
+/// match.  Shows up to 10 previews, then deletes if confirmed (--yes).
+pub fn cmd_forget(ctx: &CmdCtx, query: &str, yes: bool) -> Result<()> {
+    let facts = ctx.db().get_facts_by_profile(ctx.profile_id(), 100_000)?;
+    let query_lower = query.to_lowercase();
+
+    let matches: Vec<_> = facts
+        .iter()
+        .filter(|f| f.content.to_lowercase().contains(&query_lower))
+        .collect();
+
+    if matches.is_empty() {
+        if ctx.json {
+            json_success("forget", json!({ "matched": 0, "deleted": 0 }));
+        } else {
+            println!("No memories match \"{}\".", query);
+        }
+        return Ok(());
+    }
+
+    if !yes {
+        if ctx.json {
+            let previews: Vec<_> = matches.iter().take(10).map(|f| {
+                let preview = if f.content.len() > 120 { &f.content[..120] } else { &f.content };
+                json!({ "fact_id": f.fact_id, "content": preview })
+            }).collect();
+            json_success_with_actions(
+                "forget",
+                json!({
+                    "matched": matches.len(),
+                    "deleted": 0,
+                    "previews": previews,
+                    "hint": "Add --yes to confirm deletion",
+                }),
+                vec![NextAction {
+                    command: format!("slm forget '{}' --json --yes", query),
+                    description: "Confirm deletion".into(),
+                }],
+            );
+        } else {
+            println!("Found {} matching memories:", matches.len());
+            for (i, f) in matches.iter().take(10).enumerate() {
+                let preview = if f.content.len() > 100 {
+                    format!("{}...", &f.content[..100])
+                } else {
+                    f.content.clone()
+                };
+                println!("  {}. {}", i + 1, preview);
+            }
+            if matches.len() > 10 {
+                println!("  ... and {} more", matches.len() - 10);
+            }
+            println!("\nUse --yes to confirm deletion.");
+        }
+        return Ok(());
+    }
+
+    let count = matches.len();
+    for f in &matches {
+        ctx.db().delete_fact(&f.fact_id)?;
+    }
+
+    if ctx.json {
+        json_success_with_actions(
+            "forget",
+            json!({ "matched": count, "deleted": count }),
+            vec![NextAction {
+                command: "slm list --json".into(),
+                description: "Verify remaining memories".into(),
+            }],
+        );
+    } else {
+        println!("Deleted {} memories matching \"{}\".", count, query);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// update
+// ---------------------------------------------------------------------------
+
+/// Edit the content of a memory by its fact ID.
+///
+/// Python source: cmd_update() in cli/commands.py
+///
+/// Looks up the fact, replaces its content, and updates the FTS index.
+pub fn cmd_update(ctx: &CmdCtx, fact_id: &str, content: &str) -> Result<()> {
+    let fact = ctx.db().get_fact_by_id(fact_id)?;
+
+    match fact {
+        None => {
+            if ctx.json {
+                json_error("update", "NOT_FOUND", &format!("Memory not found: {}", fact_id));
+            } else {
+                eprintln!("Memory not found: {}", fact_id);
+            }
+        }
+        Some(f) => {
+            let old_content = f.content.clone();
+            ctx.db().update_fact_content(fact_id, content)?;
+
+            if ctx.json {
+                json_success_with_actions(
+                    "update",
+                    json!({
+                        "fact_id": fact_id,
+                        "old_content": old_content,
+                        "new_content": content,
+                    }),
+                    vec![NextAction {
+                        command: format!("slm recall '{}' --json", &content[..content.len().min(40)]),
+                        description: "Verify updated memory".into(),
+                    }],
+                );
+            } else {
+                println!("Updated {}.", fact_id);
+                println!("  Old: {}", old_content);
+                println!("  New: {}", content);
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// observe
+// ---------------------------------------------------------------------------
+
+/// Auto-capture content for memory via the engine's store pipeline.
+///
+/// Python source: cmd_observe() in cli/commands.py
+///
+/// Reads from the positional arg or stdin, then stores via engine.store().
+pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
+    let text = match content {
+        Some(c) => c.to_string(),
+        None => {
+            let mut buf = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+            buf
+        }
+    };
+
+    let text = text.trim();
+    if text.is_empty() {
+        if ctx.json {
+            json_error("observe", "EMPTY_INPUT", "No content to observe.");
+        } else {
+            println!("No content to observe.");
+        }
+        return Ok(());
+    }
+
+    // Evaluate content for auto-capture
+    let (should_capture, category, confidence) =
+        crate::engine::MemoryEngine::evaluate_content(text);
+
+    if !should_capture {
+        if ctx.json {
+            json_success("observe", json!({
+                "captured": false,
+                "category": category,
+                "confidence": confidence,
+                "reason": "Content not significant enough for auto-capture",
+            }));
+        } else {
+            println!("Not captured: content not significant enough.");
+        }
+        return Ok(());
+    }
+
+    let rt = tokio::runtime::Runtime::new()?;
+    let result = ctx.engine.store(text, "", 0.5, "cli", &rt.handle())?;
+
+    if ctx.json {
+        json_success_with_actions(
+            "observe",
+            json!({
+                "captured": true,
+                "category": category,
+                "confidence": confidence,
+                "fact_ids": result.fact_ids,
+                "count": result.fact_ids.len(),
+                "extraction_mode": result.extraction_mode,
+                "has_embedding": result.has_embedding,
+            }),
+            vec![
+                NextAction {
+                    command: "slm list --json -n 5".into(),
+                    description: "See recent memories".into(),
+                },
+            ],
+        );
+    } else {
+        println!("Auto-captured: {} (confidence: {:.2}) - {} fact(s).",
+            category, confidence, result.fact_ids.len());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// session-context
+// ---------------------------------------------------------------------------
+
+/// Print session context for hook scripts.
+///
+/// Python source: cmd_session_context() in cli/commands.py
+///
+/// Uses engine.recall() with a default query, then prints each result as
+/// a bullet point. Designed to be piped into other tools.
+pub fn cmd_session_context(ctx: &CmdCtx, query: Option<&str>) -> Result<()> {
+    let q = query.unwrap_or("recent decisions and important context");
+    let rt = tokio::runtime::Runtime::new()?;
+    let rr = ctx.engine.recall(q, 10, &rt.handle())?;
+
+    if rr.response.results.is_empty() {
+        println!("No relevant context found.");
+        return Ok(());
+    }
+
+    for r in &rr.response.results {
+        println!("- {}", r.fact.content);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// connect
+// ---------------------------------------------------------------------------
+
+/// Auto-configure IDE integrations for MCP.
+///
+/// Python source: cmd_connect() in cli/commands.py -> IDEConnector class
+///
+/// Writes/merges an MCP server entry into each IDE's config file so the IDE
+/// can discover and launch slmrs as an MCP tool server.
+pub fn cmd_connect(ctx: &CmdCtx, ide: Option<&str>, list: bool) -> Result<()> {
+    let binary_path = std::env::current_exe()
+        .unwrap_or_else(|_| std::path::PathBuf::from("slm"));
+    let binary_str = binary_path.to_string_lossy().to_string();
+
+    let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+
+    let ides: Vec<IdeTarget> = vec![
+        IdeTarget {
+            name: "claude-code",
+            config_path: home.join(".claude.json"),
+            description: "Claude Code (global)",
+        },
+        IdeTarget {
+            name: "cursor",
+            config_path: home.join(".cursor").join("mcp.json"),
+            description: "Cursor",
+        },
+        IdeTarget {
+            name: "windsurf",
+            config_path: home.join(".codeium").join("windsurf").join("mcp_config.json"),
+            description: "Windsurf",
+        },
+        IdeTarget {
+            name: "vscode",
+            config_path: home.join(".vscode").join("mcp.json"),
+            description: "VS Code (global)",
+        },
+    ];
+
+    if list {
+        return cmd_connect_list(ctx, &ides);
+    }
+
+    let targets: Vec<&IdeTarget> = match ide {
+        Some(name) => {
+            let name_lower = name.to_lowercase();
+            match ides.iter().find(|t| t.name == name_lower) {
+                Some(t) => vec![t],
+                None => {
+                    let known: Vec<&str> = ides.iter().map(|t| t.name).collect();
+                    if ctx.json {
+                        json_error(
+                            "connect",
+                            "UNKNOWN_IDE",
+                            &format!("Unknown IDE: {}. Known: {}", name, known.join(", ")),
+                        );
+                    } else {
+                        eprintln!("Unknown IDE: {}. Known: {}", name, known.join(", "));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        None => {
+            // Configure all IDEs where the parent directory exists
+            ides.iter()
+                .filter(|t| {
+                    t.config_path
+                        .parent()
+                        .is_some_and(|p| p.exists())
+                })
+                .collect()
+        }
+    };
+
+    let mut results = Vec::new();
+
+    for target in &targets {
+        match write_mcp_config(target, &binary_str) {
+            Ok(merged) => {
+                let status = if merged { "merged" } else { "created" };
+                if !ctx.json {
+                    println!("[OK] {} - {} ({})", target.description, target.config_path.display(), status);
+                }
+                results.push(json!({
+                    "ide": target.name,
+                    "config_path": target.config_path.to_string_lossy(),
+                    "status": status,
+                }));
+            }
+            Err(e) => {
+                if !ctx.json {
+                    eprintln!("[FAIL] {} - {}: {}", target.description, target.config_path.display(), e);
+                }
+                results.push(json!({
+                    "ide": target.name,
+                    "config_path": target.config_path.to_string_lossy(),
+                    "status": "error",
+                    "error": e.to_string(),
+                }));
+            }
+        }
+    }
+
+    if targets.is_empty() && !ctx.json {
+        println!("No IDE config directories found. Use --list to see available IDEs.");
+    }
+
+    if ctx.json {
+        json_success_with_actions(
+            "connect",
+            json!({
+                "binary": binary_str,
+                "results": results,
+                "configured": results.iter().filter(|r| r["status"] != "error").count(),
+            }),
+            vec![NextAction {
+                command: "slm connect --list --json".into(),
+                description: "Check IDE connection status".into(),
+            }],
+        );
+    }
+
+    Ok(())
+}
+
+struct IdeTarget {
+    name: &'static str,
+    config_path: std::path::PathBuf,
+    description: &'static str,
+}
+
+fn cmd_connect_list(ctx: &CmdCtx, ides: &[IdeTarget]) -> Result<()> {
+    if ctx.json {
+        let items: Vec<_> = ides
+            .iter()
+            .map(|t| {
+                let exists = t.config_path.exists();
+                let has_slmrs = if exists {
+                    std::fs::read_to_string(&t.config_path)
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                        .and_then(|v| v.get("mcpServers")?.get("slmrs").cloned())
+                        .is_some()
+                } else {
+                    false
+                };
+                json!({
+                    "ide": t.name,
+                    "description": t.description,
+                    "config_path": t.config_path.to_string_lossy(),
+                    "config_exists": exists,
+                    "slmrs_configured": has_slmrs,
+                    "parent_exists": t.config_path.parent().is_some_and(|p| p.exists()),
+                })
+            })
+            .collect();
+        json_success_with_actions(
+            "connect",
+            json!({ "ides": items }),
+            vec![NextAction {
+                command: "slm connect --json".into(),
+                description: "Configure all available IDEs".into(),
+            }],
+        );
+    } else {
+        println!("Available IDE integrations:\n");
+        for t in ides {
+            let exists = t.config_path.exists();
+            let has_slmrs = if exists {
+                std::fs::read_to_string(&t.config_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.get("mcpServers")?.get("slmrs").cloned())
+                    .is_some()
+            } else {
+                false
+            };
+            let status = if has_slmrs {
+                "configured"
+            } else if exists {
+                "exists, slmrs not configured"
+            } else if t.config_path.parent().is_some_and(|p| p.exists()) {
+                "ready to configure"
+            } else {
+                "not installed"
+            };
+            println!("  {:<14} [{}]  {}", t.name, status, t.config_path.display());
+        }
+        println!();
+        println!("Run 'slm connect' to configure all, or 'slm connect <ide>' for one.");
+    }
+    Ok(())
+}
+
+/// Write or merge the slmrs MCP server entry into an IDE config file.
+/// Returns Ok(true) if merged into existing file, Ok(false) if created new.
+fn write_mcp_config(target: &IdeTarget, binary: &str) -> Result<bool> {
+    let slmrs_entry = json!({
+        "command": binary,
+        "args": ["mcp"],
+    });
+
+    if target.config_path.exists() {
+        let data = std::fs::read_to_string(&target.config_path)?;
+        let mut root: serde_json::Value = serde_json::from_str(&data)
+            .unwrap_or_else(|_| json!({}));
+
+        let servers = root
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("config is not a JSON object"))?
+            .entry("mcpServers")
+            .or_insert_with(|| json!({}));
+
+        servers
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("mcpServers is not a JSON object"))?
+            .insert("slmrs".into(), slmrs_entry);
+
+        let json_str = serde_json::to_string_pretty(&root)?;
+        std::fs::write(&target.config_path, json_str)?;
+        Ok(true)
+    } else {
+        if let Some(parent) = target.config_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let root = json!({
+            "mcpServers": {
+                "slmrs": slmrs_entry,
+            }
+        });
+        let json_str = serde_json::to_string_pretty(&root)?;
+        std::fs::write(&target.config_path, json_str)?;
+        Ok(false)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// doctor
+// ---------------------------------------------------------------------------
+
+/// Pre-flight health checks for slmrs installation.
+///
+/// Python source: cmd_doctor() in cli/commands.py
+///
+/// Runs diagnostics on database, embedding model, LLM provider, disk space,
+/// config, and operating mode. Reports [PASS]/[WARN]/[FAIL] for each.
+pub fn cmd_doctor(ctx: &CmdCtx) -> Result<()> {
+    let mut checks: Vec<DoctorCheck> = Vec::new();
+
+    // 1. Database integrity
+    checks.push(check_database(ctx));
+
+    // 2. Embedding model
+    checks.push(check_embedding_model());
+
+    // 3. LLM provider
+    checks.push(check_llm_provider(ctx));
+
+    // 4. Disk space
+    checks.push(check_disk_space());
+
+    // 5. Config file
+    checks.push(check_config_file());
+
+    // 6. Current mode
+    checks.push(check_mode(ctx));
+
+    let passed = checks.iter().filter(|c| c.status == "PASS").count();
+    let warned = checks.iter().filter(|c| c.status == "WARN").count();
+    let failed = checks.iter().filter(|c| c.status == "FAIL").count();
+
+    if ctx.json {
+        let items: Vec<_> = checks
+            .iter()
+            .map(|c| {
+                let mut obj = json!({
+                    "name": c.name,
+                    "status": c.status,
+                    "message": c.message,
+                });
+                if let Some(fix) = &c.fix {
+                    obj["fix"] = json!(fix);
+                }
+                obj
+            })
+            .collect();
+        json_success_with_actions(
+            "doctor",
+            json!({
+                "checks": items,
+                "passed": passed,
+                "warnings": warned,
+                "failed": failed,
+            }),
+            vec![
+                NextAction {
+                    command: "slm status --json".into(),
+                    description: "Check system status".into(),
+                },
+                NextAction {
+                    command: "slm warmup".into(),
+                    description: "Download ONNX models".into(),
+                },
+            ],
+        );
+    } else {
+        println!("slmrs Doctor\n");
+        for c in &checks {
+            let tag = match c.status.as_str() {
+                "PASS" => "[PASS]",
+                "WARN" => "[WARN]",
+                _ => "[FAIL]",
+            };
+            println!("  {} {}: {}", tag, c.name, c.message);
+        }
+        println!();
+        println!("{} passed, {} warnings, {} failed", passed, warned, failed);
+
+        let fixes: Vec<_> = checks.iter().filter_map(|c| {
+            if c.status == "FAIL" {
+                c.fix.as_ref().map(|f| format!("  - {}: {}", c.name, f))
+            } else {
+                None
+            }
+        }).collect();
+        if !fixes.is_empty() {
+            println!("\nSuggested fixes:");
+            for f in &fixes {
+                println!("{}", f);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+struct DoctorCheck {
+    name: &'static str,
+    status: String,
+    message: String,
+    fix: Option<String>,
+}
+
+fn check_database(ctx: &CmdCtx) -> DoctorCheck {
+    match ctx.db().integrity_check() {
+        Ok(true) => DoctorCheck {
+            name: "Database",
+            status: "PASS".into(),
+            message: "integrity_check OK".into(),
+            fix: None,
+        },
+        Ok(false) => DoctorCheck {
+            name: "Database",
+            status: "FAIL".into(),
+            message: "integrity_check failed".into(),
+            fix: Some("Back up and recreate the database".into()),
+        },
+        Err(e) => DoctorCheck {
+            name: "Database",
+            status: "FAIL".into(),
+            message: format!("cannot connect: {}", e),
+            fix: Some("Check ~/.slmrs/memory.db permissions".into()),
+        },
+    }
+}
+
+fn check_embedding_model() -> DoctorCheck {
+    let model_path = crate::config::default_base_dir()
+        .join("models")
+        .join("nomic-embed-text-v1.5")
+        .join("model.onnx");
+
+    if model_path.exists() {
+        let size = std::fs::metadata(&model_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        DoctorCheck {
+            name: "Embedding model",
+            status: "PASS".into(),
+            message: format!(
+                "nomic-embed-text-v1.5 ({:.1}MB)",
+                size as f64 / 1_048_576.0
+            ),
+            fix: None,
+        }
+    } else {
+        DoctorCheck {
+            name: "Embedding model",
+            status: "WARN".into(),
+            message: format!("not found at {}", model_path.display()),
+            fix: Some("Run 'slm warmup' to download the model".into()),
+        }
+    }
+}
+
+fn check_llm_provider(ctx: &CmdCtx) -> DoctorCheck {
+    let provider = &ctx.config().llm.provider;
+    if provider.is_empty() {
+        if ctx.config().mode == Mode::A {
+            DoctorCheck {
+                name: "LLM provider",
+                status: "PASS".into(),
+                message: "none (not required for Mode A)".into(),
+                fix: None,
+            }
+        } else {
+            DoctorCheck {
+                name: "LLM provider",
+                status: "WARN".into(),
+                message: format!("no provider configured (Mode {} may need one)",
+                    ctx.config().mode.as_str().to_uppercase()),
+                fix: Some("Run 'slm mode set a' or configure an LLM provider".into()),
+            }
+        }
+    } else {
+        let has_key = !ctx.config().llm.api_key.is_empty()
+            || provider == "ollama";
+        if has_key {
+            DoctorCheck {
+                name: "LLM provider",
+                status: "PASS".into(),
+                message: format!("{} (model: {})",
+                    provider,
+                    if ctx.config().llm.model.is_empty() { "default" } else { &ctx.config().llm.model }),
+                fix: None,
+            }
+        } else {
+            DoctorCheck {
+                name: "LLM provider",
+                status: "WARN".into(),
+                message: format!("{} configured but no API key set", provider),
+                fix: Some("Set the API key in ~/.slmrs/config.json".into()),
+            }
+        }
+    }
+}
+
+fn check_disk_space() -> DoctorCheck {
+    let base_dir = crate::config::default_base_dir();
+    let path_to_check = if base_dir.exists() {
+        base_dir
+    } else {
+        dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"))
+    };
+
+    match fs_free_bytes(&path_to_check) {
+        Some(free) => {
+            let free_gb = free as f64 / (1024.0 * 1024.0 * 1024.0);
+            if free_gb < 2.0 {
+                DoctorCheck {
+                    name: "Disk space",
+                    status: "WARN".into(),
+                    message: format!("{:.1}GB free (< 2GB recommended)", free_gb),
+                    fix: Some("Free up disk space".into()),
+                }
+            } else {
+                DoctorCheck {
+                    name: "Disk space",
+                    status: "PASS".into(),
+                    message: format!("{:.1}GB free", free_gb),
+                    fix: None,
+                }
+            }
+        }
+        None => DoctorCheck {
+            name: "Disk space",
+            status: "WARN".into(),
+            message: "could not determine free space".into(),
+            fix: None,
+        },
+    }
+}
+
+#[cfg(unix)]
+fn fs_free_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::ffi::CString;
+    let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+    unsafe {
+        let mut stat: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c_path.as_ptr(), &mut stat) == 0 {
+            Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn fs_free_bytes(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
+fn check_config_file() -> DoctorCheck {
+    let config_path = crate::config::default_base_dir().join("config.json");
+    if !config_path.exists() {
+        return DoctorCheck {
+            name: "Config",
+            status: "WARN".into(),
+            message: "config.json not found (using defaults)".into(),
+            fix: Some("Run 'slm mode set a' to create a config file".into()),
+        };
+    }
+
+    match std::fs::read_to_string(&config_path) {
+        Ok(data) => match serde_json::from_str::<serde_json::Value>(&data) {
+            Ok(_) => DoctorCheck {
+                name: "Config",
+                status: "PASS".into(),
+                message: format!("{}", config_path.display()),
+                fix: None,
+            },
+            Err(e) => DoctorCheck {
+                name: "Config",
+                status: "FAIL".into(),
+                message: format!("invalid JSON: {}", e),
+                fix: Some("Fix or delete ~/.slmrs/config.json".into()),
+            },
+        },
+        Err(e) => DoctorCheck {
+            name: "Config",
+            status: "FAIL".into(),
+            message: format!("cannot read: {}", e),
+            fix: Some("Check file permissions on ~/.slmrs/config.json".into()),
+        },
+    }
+}
+
+fn check_mode(ctx: &CmdCtx) -> DoctorCheck {
+    let mode_str = ctx.config().mode.as_str().to_uppercase();
+    let caps = crate::config::get_capabilities(ctx.config().mode);
+    DoctorCheck {
+        name: "Mode",
+        status: "PASS".into(),
+        message: format!("Mode {} - data_local={}, eu_compliant={}",
+            mode_str, caps.data_stays_local, caps.eu_ai_act_compliant),
+        fix: None,
+    }
 }

@@ -1,8 +1,12 @@
-//! MCP Tool parameter types.
+//! MCP tool parameter types - input structs for each tool.
 //!
-//! Each tool's input is a struct deriving Deserialize + JsonSchema.
-//! The actual tool method implementations live in server.rs inside the
-//! `#[tool_router]` impl block (required by rmcp).
+//! Python source: mcp/tools_core.py, mcp/tools_v28.py, mcp/tools_v3.py,
+//!                mcp/tools_active.py
+//!
+//! Each struct corresponds to a tool's input parameters. Python defines
+//! these inline as function arguments in the @tool-decorated handlers.
+//! Rust extracts them as named structs deriving Deserialize + JsonSchema
+//! for the rmcp framework's #[tool] macro.
 
 use rmcp::schemars;
 

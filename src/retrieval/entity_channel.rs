@@ -1,7 +1,15 @@
-//! Entity Graph Channel with Spreading Activation
+//! Entity graph channel with spreading activation (SA-RAG pattern).
 //!
-//! SA-RAG pattern: entities from query -> graph traversal with decay.
-//! Start from entities mentioned in query, 3-hop BFS with score decay.
+//! Python source: retrieval/entity_channel.py
+//!
+//! EntityGraphChannel struct -> class EntityGraphChannel (retrieval/entity_channel.py)
+//!
+//! search() -> search() - extract query entities, spreading activation through graph
+//!
+//! extract_query_entities() -> extract_query_entities() - title-case + regex extraction
+//!
+//! Spreading activation: query entities seed activation, which propagates through
+//! shared-entity edges with exponential decay. Facts accumulate activation scores.
 
 use std::collections::{HashMap, HashSet};
 use regex::Regex;

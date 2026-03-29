@@ -1,8 +1,17 @@
-//! Retention Policy Engine
+//! Retention policy engine - named retention rules for automated cleanup.
 //!
-//! Named retention rules for compliance (GDPR, HIPAA, custom).
-//! Rules are bound to profiles. Each rule specifies a retention period
-//! in days. The engine can identify expired facts and plan enforcement.
+//! Python source: compliance/retention.py
+//!
+//! RetentionEngine struct -> retention policy logic in compliance/retention.py
+//!
+//! Key methods:
+//!   create_rule()       -> create_rule() - define named retention policy
+//!   find_expired()      -> find_expired() - find facts past retention window
+//!   min_retention_days() -> min_retention_days() - shortest applicable policy
+//!   plan_enforcement()  -> plan_enforcement() - dry-run or actual enforcement
+//!
+//! Supports named rules (e.g., "GDPR-30", "HIPAA-180", custom).
+//! min_retention_days() ensures most restrictive policy wins.
 
 use crate::models::now_iso;
 

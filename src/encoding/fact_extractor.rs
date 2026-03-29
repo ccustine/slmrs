@@ -1,7 +1,22 @@
-//! Fact extraction - converts raw conversation turns into structured AtomicFacts.
+//! Rule-based fact extraction from conversation turns.
 //!
-//! Mode A: Rule-based extraction using regex entities, keyword classification,
-//! and heuristic importance scoring. Zero LLM.
+//! Python source: encoding/fact_extractor.py
+//!
+//! FactExtractor struct -> class FactExtractor (encoding/fact_extractor.py)
+//!
+//! This implements Mode A extraction only. Python supports three strategies:
+//!   Mode A: Regex entities, date inference, keyword type classification (this file)
+//!   Mode B: Local Ollama LLM with JSON output, Mode A fallback (not ported)
+//!   Mode C: Cloud LLM narrative extraction, 2-5 facts per chunk (not ported)
+//!
+//! Key methods:
+//!   extract_facts()  -> extract_facts() - main extraction entry point
+//!   chunk_turns()    -> chunk_turns() - group turns into overlapping chunks
+//!   deduplicate()    -> _deduplicate() - remove near-duplicate facts
+//!
+//! Regex patterns match Python's:
+//!   DATE_RE, ENTITY_RE, QUOTED_RE, OPINION_MARKERS, EXPERIENCE_MARKERS,
+//!   TEMPORAL_MARKERS, EMOTIONAL_KEYWORDS, _FILLER_PREFIXES
 
 use once_cell::sync::Lazy;
 use regex::Regex;

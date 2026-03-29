@@ -1,6 +1,7 @@
-//! SuperLocalMemory V3 - Binary entry point.
+//! Binary entry point.
 //!
-//! Parses CLI args with clap and dispatches to command handlers.
+//! Python source: cli/main.py (main() function, argument parser, command dispatch).
+//! The MCP server codepath corresponds to mcp/server.py's stdio entry point.
 
 use clap::Parser;
 use std::process;
@@ -72,6 +73,24 @@ fn main() {
         Command::Delete { ref fact_id, yes } => commands::cmd_delete(&ctx, fact_id, yes),
 
         Command::Trace { ref query } => commands::cmd_trace(&ctx, query),
+
+        Command::Warmup => commands::cmd_warmup(&ctx),
+
+        Command::Connect { ref ide, list } => commands::cmd_connect(&ctx, ide.as_deref(), list),
+
+        Command::Doctor => commands::cmd_doctor(&ctx),
+
+        Command::RebuildFts => commands::cmd_rebuild_fts(&ctx),
+
+        Command::Forget { ref query, yes } => commands::cmd_forget(&ctx, query, yes),
+
+        Command::Update { ref fact_id, ref content } => commands::cmd_update(&ctx, fact_id, content),
+
+        Command::Observe { ref content } => commands::cmd_observe(&ctx, content.as_deref()),
+
+        Command::Backup => commands::cmd_backup(&ctx),
+
+        Command::SessionContext { ref query } => commands::cmd_session_context(&ctx, query.as_deref()),
 
         Command::Mcp => unreachable!(), // handled above
     };

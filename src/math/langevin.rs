@@ -1,24 +1,22 @@
-//! Riemannian Langevin dynamics with persistence for memory lifecycle.
+//! Riemannian Langevin dynamics for memory lifecycle evolution.
 //!
-//! Evolves memory positions via a discretised Langevin SDE driven by an
-//! access-aware potential function. Frequently accessed memories are
-//! confined near the origin (ACTIVE, high retrieval weight) by a strong
-//! potential, while neglected memories diffuse toward the boundary
-//! (ARCHIVED, weight approaches 0) as their confinement weakens.
+//! Python source: math/langevin.py
 //!
-//! Core SDE (Girolami & Calderhead 2011):
+//! LangevinDynamics struct -> class LangevinDynamics (math/langevin.py)
 //!
-//!   xi_{t+1} = xi_t - g^{-1}(xi_t) * grad U(xi_t) * dt
-//!            + sqrt(2 * T * dt) * g^{-1/2}(xi_t) * eta
+//! Evolves memory positions in a Poincare ball via access-aware potential.
+//! Zone classification determines lifecycle state:
+//!   ACTIVE (r < 0.3) -> WARM (r < 0.6) -> COLD (r < 0.85) -> ARCHIVED
 //!
-//! Potential function:
+//! Key methods:
+//!   step()             -> step() - one Langevin step with noise
+//!   potential_gradient() -> potential_gradient() - access-driven potential
+//!   project_to_ball()  -> project_to_ball() - ensure position stays in unit ball
+//!   classify_zone()    -> classify_zone() - map radius to lifecycle state
+//!   lifecycle_weight() -> lifecycle_weight() - conformal factor for importance
 //!
-//!   U(xi) = effective_alpha * ||xi||^2
-//!
-//!   effective_alpha = alpha
-//!       + beta * log(access+1)/10
-//!       - gamma * min(age, 365)/365
-//!       + delta * importance
+//! Constants RADIUS_ACTIVE/WARM/COLD match Python's zone boundaries.
+//! ALPHA/BETA/GAMMA/DELTA are potential gradient coefficients.
 
 use crate::models::MemoryLifecycle;
 use rand_distr::{Distribution, StandardNormal};

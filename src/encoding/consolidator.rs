@@ -1,14 +1,30 @@
 //! Memory consolidator - ADD/UPDATE/SUPERSEDE/NOOP logic for incoming facts.
 //!
-//! Mode A: keyword-based contradiction detection (zero LLM).
-//! Compares new facts against existing facts by content similarity
-//! and entity overlap.
+//! Python source: encoding/consolidator.py
+//!
+//! consolidate() fn -> class MemoryConsolidator.consolidate() (encoding/consolidator.py)
+//!
+//! Decision logic (Mem0-style, same thresholds as Python):
+//!   > 0.95: NOOP (near-duplicate) or SUPERSEDE (if contradicting)
+//!   > 0.85: UPDATE (refines existing) or SUPERSEDE (if contradicting)
+//!   < 0.85: ADD (new information)
+//!
+//! Score = 0.4 * entity_overlap(Jaccard) + 0.6 * content_similarity(word Jaccard)
+//!
+//! is_contradicting() -> keyword-based contradiction detection via NEGATION_MARKERS
+//! + emotional valence difference (>1.2 with shared entities).
+//!
+//! Python version also uses embedding cosine similarity when available;
+//! this Mode A implementation uses word-overlap only.
+//!
+//! Compares new facts against existing facts by content similarity and entity overlap.
 
 use std::collections::HashSet;
 
 use crate::models::{AtomicFact, ConsolidationActionType};
 
 /// Negation markers for Mode A keyword contradiction detection.
+/// SYNC: must match _NEGATION_MARKERS in Python encoding/consolidator.py
 const NEGATION_MARKERS: &[&str] = &[
     "not", "no longer", "never", "stopped", "quit", "left",
     "changed", "moved", "divorced", "fired", "resigned",
@@ -17,6 +33,7 @@ const NEGATION_MARKERS: &[&str] = &[
 ];
 
 /// Score thresholds.
+/// SYNC: must match _NOOP_THRESHOLD/_MATCH_THRESHOLD in Python encoding/consolidator.py
 const NOOP_THRESHOLD: f64 = 0.95;
 const MATCH_THRESHOLD: f64 = 0.85;
 

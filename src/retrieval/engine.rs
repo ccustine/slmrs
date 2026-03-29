@@ -1,7 +1,18 @@
-//! Retrieval Engine - 4-Channel Orchestrator
+//! Retrieval orchestrator - 4-channel search pipeline.
 //!
-//! 4 channels -> single RRF fusion -> optional cross-encoder rerank.
-//! Channels: semantic, BM25, entity_graph, temporal.
+//! Python source: retrieval/engine.py
+//!
+//! recall() fn -> class RetrievalEngine.recall() (retrieval/engine.py)
+//!
+//! Pipeline (matching Python):
+//!   1. Query strategy classification (factual/temporal/opinion/multi_hop/aggregation)
+//!   2. Run 4 channels: semantic, BM25, entity_graph, temporal
+//!   3. Weighted RRF fusion (Reciprocal Rank Fusion)
+//!   4. Bridge discovery for multi-hop queries
+//!   5. Return RecallResponse with ranked results
+//!
+//! Python also runs: scene expansion, cross-encoder reranking, adaptive
+//! ML-based reranking (Phase 3), agentic multi-round retrieval (Mode C).
 
 use std::collections::HashMap;
 
@@ -11,6 +22,7 @@ use crate::retrieval::bm25_channel::Bm25Channel;
 use crate::retrieval::bridge_discovery::BridgeDiscovery;
 use crate::retrieval::entity_channel::EntityGraphChannel;
 use crate::retrieval::fusion::{weighted_rrf, FusionResult};
+use crate::retrieval::reranker::Reranker;
 use crate::retrieval::semantic_channel::SemanticChannel;
 use crate::retrieval::strategy::{QueryStrategy, QueryStrategyClassifier};
 use crate::retrieval::temporal_channel::TemporalChannel;
@@ -23,6 +35,24 @@ use crate::retrieval::temporal_channel::TemporalChannel;
 ///
 /// This is a standalone engine that takes pre-loaded facts and config.
 /// It does not hold a database reference - callers load facts before calling.
+/// Convenience wrapper returning (fact, score) tuples.
+///
+/// Python source: RetrievalEngine.recall_facts() in retrieval/engine.py
+///
+/// Used by AgenticRetriever for round-2 re-retrieval without recursion.
+pub fn recall_facts(
+    query: &str,
+    facts: &[AtomicFact],
+    config: &RetrievalConfig,
+    base_weights: &HashMap<String, f64>,
+    query_embedding: Option<&[f32]>,
+    fisher_temperature: f64,
+    fisher_mode: &str,
+) -> Vec<(AtomicFact, f64)> {
+    let response = recall(query, facts, config, base_weights, query_embedding, fisher_temperature, fisher_mode, None);
+    response.results.into_iter().map(|r| (r.fact, r.score)).collect()
+}
+
 pub fn recall(
     query: &str,
     facts: &[AtomicFact],
@@ -31,6 +61,7 @@ pub fn recall(
     query_embedding: Option<&[f32]>,
     fisher_temperature: f64,
     fisher_mode: &str,
+    reranker: Option<&dyn Reranker>,
 ) -> RecallResponse {
     let t0 = std::time::Instant::now();
 
@@ -118,6 +149,29 @@ pub fn recall(
         .iter()
         .map(|f| (f.fact_id.as_str(), f))
         .collect();
+
+    // 4b. Cross-encoder reranking (if available and enabled)
+    if let Some(re) = reranker {
+        if re.is_available() && config.use_cross_encoder {
+            let candidates: Vec<(AtomicFact, f64)> = fused.iter()
+                .filter_map(|fr| {
+                    fact_map.get(fr.fact_id.as_str()).map(|&f| (f.clone(), fr.fused_score))
+                })
+                .collect();
+
+            let reranked = re.rerank(query, &candidates, effective_limit);
+
+            // Rebuild fused with reranked scores
+            fused = reranked.iter().map(|(fact, score)| {
+                FusionResult {
+                    fact_id: fact.fact_id.clone(),
+                    fused_score: *score,
+                    channel_ranks: HashMap::new(),
+                    channel_scores: HashMap::new(),
+                }
+            }).collect();
+        }
+    }
 
     // 5. Build results (top effective_limit)
     let results = build_results(
@@ -250,7 +304,7 @@ mod tests {
     fn test_recall_empty_facts() {
         let config = RetrievalConfig::default();
         let weights = ChannelWeights::default().as_map();
-        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified");
+        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified", None);
         assert!(response.results.is_empty());
         assert_eq!(response.total_candidates, 0);
     }
@@ -264,7 +318,7 @@ mod tests {
             make_fact("f2", "Bob prefers vanilla ice cream for dessert every day"),
             make_fact("f3", "Alice and Bob went to the park together last weekend"),
         ];
-        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified");
+        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified", None);
         assert!(!response.results.is_empty());
     }
 }

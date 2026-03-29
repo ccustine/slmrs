@@ -1,24 +1,28 @@
-//! Fisher-Rao geodesic metric with Bayesian variance update.
+//! Fisher-Rao geodesic metric on the statistical manifold of diagonal Gaussians.
 //!
-//! Information-geometric similarity on the statistical manifold of diagonal
-//! Gaussians. Two embeddings with the same mean but different uncertainty
-//! have zero cosine distance but nonzero Fisher distance.
+//! Python source: math/fisher.py
 //!
-//! Geodesic distance (Atkinson & Mitchell 1981, Pinele et al. 2020):
+//! FisherRaoMetric struct -> class FisherRaoMetric (math/fisher.py)
 //!
-//!   Univariate component i:
-//!     delta_i = ((mu1_i - mu2_i)^2 + 2*(sigma1_i - sigma2_i)^2)
-//!              / (4 * sigma1_i * sigma2_i)
-//!     d_i     = sqrt(2) * arccosh(1 + delta_i)
+//! Key methods:
+//!   distance()    -> distance() - geodesic distance between two diagonal Gaussians
+//!   similarity()  -> similarity() - exp(-distance/temperature) kernel in [0, 1]
+//!   bayesian_update() -> bayesian_update() - update mean/variance with new observation
 //!
-//!   Diagonal multivariate (product-manifold decomposition):
-//!     d_FR(p, q) = sqrt( sum_i  d_i^2 )
+//! Constants:
+//!   VARIANCE_FLOOR/CEIL      -> _FISHER_VAR_MIN/MAX in core/embeddings.py (0.05, 2.0)
+//!   DEFAULT_TEMPERATURE      -> math config default in core/config.py
+//!   SMALL_DELTA_THRESHOLD    -> numerical stability guard (Rust-specific)
+//!
+//! Used by SemanticChannel for Fisher-aware similarity scoring at retrieval time.
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
+/// SYNC: must match _FISHER_VAR_MIN in Python core/embeddings.py
 const VARIANCE_FLOOR: f64 = 0.05;
+/// SYNC: must match _FISHER_VAR_MAX in Python core/embeddings.py
 const VARIANCE_CEIL: f64 = 2.0;
 const DEFAULT_TEMPERATURE: f64 = 15.0;
 const SMALL_DELTA_THRESHOLD: f64 = 1e-7;

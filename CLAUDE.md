@@ -1,0 +1,130 @@
+# slmrs - SuperLocalMemory Rust
+
+## Project Overview
+
+slmrs is a direct port of [SuperLocalMemory V3](https://github.com/qualixar/superlocalmemory) from Python to Rust. The primary motivations are binary size (single ~3MB binary vs Python + pip + venv + torch) and startup performance (instant vs multi-second Python import chain). The port preserves the original architecture and algorithms faithfully, with Rust-specific optimizations where they naturally fit - startup time, search performance, and memory efficiency.
+
+This is NOT a reimagining or rewrite. When porting upstream fixes or features, match the Python implementation closely. Deviate only when Rust's type system, ownership model, or performance characteristics make a different approach clearly better.
+
+## Upstream Relationship
+
+| | Details |
+|---|---|
+| Upstream repo | github.com/qualixar/superlocalmemory |
+| Fork | github.com/ccustine/superlocalmemory |
+| Local Python clone | ~/development/superlocalmemory |
+| Base commit | `9d4eace` (v3.1.x, 2026-03-24) |
+| Base dir | ~/.slmrs (Python uses ~/.superlocalmemory) |
+| DB file | ~/.slmrs/memory.db (schema-compatible with Python) |
+
+To check for new upstream commits:
+```bash
+cd ~/development/superlocalmemory && git fetch upstream && git log --oneline 9d4eace..upstream/main
+```
+
+Sync status is tracked in the Red Hat HQ Obsidian vault at `Projects/slmrs/slmrs Upstream Sync Status`.
+
+## Architecture
+
+The Rust module structure mirrors the Python package layout. Every `.rs` file has doc comments mapping it to its Python source file(s), including function-level mappings. Constants that must stay in sync with Python are marked with `/// SYNC:` comments - grep for these when porting upstream changes.
+
+### Module Map
+
+| Rust module | Python source | Purpose |
+|---|---|---|
+| `models` | `storage/models.py` | Data types, enums |
+| `config` | `core/config.py` + `core/modes.py` | Config, mode capabilities |
+| `storage` | `storage/database.py` + `storage/schema.py` | SQLite with WAL, FTS5, CRUD |
+| `math` | `math/fisher.py`, `sheaf.py`, `langevin.py` | Fisher-Rao, sheaf cohomology, Langevin dynamics |
+| `trust` | `trust/scorer.py`, `provenance.py` | Bayesian trust, SHA-256 provenance chain |
+| `encoding` | `encoding/*.py` | 11-step encoding pipeline |
+| `retrieval` | `retrieval/*.py` | 4-channel search + RRF fusion |
+| `learning` | `learning/adaptive.py`, `behavioral.py`, `outcomes.py` | Adaptive weights, behavioral patterns |
+| `compliance` | `compliance/*.py` | EU AI Act, GDPR, lifecycle, retention |
+| `llm` | `llm/backbone.py`, `core/embeddings.py` | Multi-provider LLM client, embedding service |
+| `mcp` | `mcp/server.py`, `tools_*.py` | MCP server (28 tools via rmcp) |
+| `cli` | `cli/main.py`, `commands.py`, `json_output.py` | CLI (14 subcommands) |
+
+### Key Architecture Differences from Python
+
+- Python's `MemoryEngine` (core/engine.py) is a monolithic orchestrator. Rust splits it: `encoding/pipeline.rs` (store path), `retrieval/engine.rs` (recall path), `mcp/server.rs` Engine struct (state holder).
+- Python uses a subprocess for embeddings (keeps main process < 60MB). Rust will use in-process ONNX via the `ort` crate (validated in `spikes/onnx_inference.rs`).
+- Python uses FastMCP; Rust uses rmcp with `#[tool]` macros.
+- Schemas are compatible - both Python and Rust can read the same SQLite tables.
+
+## Building and Testing
+
+```bash
+cargo build              # Dev build
+cargo build --release    # Release build
+cargo test               # Run all 123 tests
+cargo install --path .   # Install to ~/.cargo/bin/slmrs
+slmrs --version          # Verify: shows version, git hash, build timestamp
+```
+
+The `build.rs` script embeds git hash + dirty flag + build timestamp into the binary for build identification.
+
+### Spikes (Proof of Concept Binaries)
+
+| Binary | Purpose |
+|---|---|
+| `spike-rusqlite` | Validates rusqlite + WAL + FTS5 + schema compatibility |
+| `spike-mcp` | Validates rmcp + stdio MCP transport |
+| `spike-onnx` | Validates ONNX model inference for embeddings |
+
+## MCP Server
+
+The MCP server runs via `slmrs mcp` (stdio transport). Plugin configuration for Claude Code is in the `slmrs` local plugin at `~/.claude-shared/plugins/local/slmrs/`.
+
+## Operating Modes
+
+| Mode | Description | LLM | Embeddings | EU AI Act |
+|---|---|---|---|---|
+| A | Local Guardian | None (rule-based) | Local ONNX | Compliant |
+| B | Smart Local | Ollama (default: llama3.2) | Local ONNX | Compliant |
+| C | Full Power | Cloud (OpenAI/Anthropic/Azure) | Cloud | Not compliant |
+
+Currently only Mode A is fully functional. Mode B/C require LLM and embedding integration.
+
+## Porting Guidelines
+
+When porting new features or fixes from upstream:
+
+1. Check the upstream commit against the sync status doc
+2. Read the Python diff and identify which Rust files are affected using the doc comment mappings
+3. Search for `/// SYNC:` markers in the affected Rust files
+4. Match Python's behavior exactly unless there's a clear Rust-idiomatic improvement
+5. Run `cargo test` to verify
+6. Update the sync status doc in Red Hat HQ vault
+
+### What NOT to port
+
+- Python packaging (pip, pyproject.toml, package.json, postinstall scripts)
+- Python subprocess worker infrastructure (embedding_worker.py, worker_pool.py)
+- Windows CLI wrapper scripts (bin/slm, bin/slm.bat)
+- Python dependency management changes
+
+## Not Yet Ported
+
+These Python modules have no Rust equivalent yet:
+
+- **Embeddings**: subprocess worker, cloud embeddings (ONNX spike complete)
+- **Encoding**: observation_builder, scene_builder, foresight
+- **Retrieval**: ANN index, agentic retrieval (Mode C), profile_channel
+- **Learning**: ML ranker (LightGBM), features, engagement, cross-project, 6+ more
+- **Trust**: trust gates, burst detection
+- **Compliance**: hash-chain audit, ABAC, scheduler
+- **Server**: REST API + dashboard UI (14 route modules)
+- **Infra**: caching, event bus, webhooks, backup
+- **Hooks**: auto_capture, auto_recall, IDE connector, rules engine
+- **Attribution**: mathematical DNA, signing, watermarking
+- **CLI**: setup wizard, forget, connect, audit, dashboard, warmup, doctor
+- **Core**: ProfileManager, AgentRegistry, maintenance, summarizer, Fisher-Langevin coupling
+
+## Code Style
+
+- The codebase is a faithful port, not a ground-up Rust redesign. It uses Rust idioms (enums with derive macros, iterators, Option/Result) but preserves Python's architecture and naming
+- Models are in a single `models.rs` file mirroring Python's `storage/models.py`
+- Each encoding/retrieval/compliance submodule is a standalone file with its own types and logic
+- Tests live in `#[cfg(test)] mod tests` blocks within each source file
+- Temporary/debug files go in `tmp/` (gitignored)

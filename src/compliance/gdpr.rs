@@ -1,12 +1,15 @@
-//! GDPR Compliance Operations
+//! GDPR compliance - Right to Access, Erasure, and Portability.
 //!
-//! Implements GDPR rights:
-//! - Right to Access (Art. 15): Export all data for a profile
-//! - Right to Erasure (Art. 17): Delete all data for a profile
-//! - Audit Trail: Log all data operations
+//! Python source: compliance/gdpr.py
 //!
-//! Returns structured compliance reports. Does not modify DB directly -
-//! the caller handles persistence using the returned instructions.
+//! Functions:
+//!   prepare_export()     -> export_profile_data() - Right to Access (Art. 15)
+//!   prepare_erasure()    -> delete_profile_data() - Right to Erasure (Art. 17)
+//!   prepare_entity_erasure() -> entity-level erasure
+//!   create_audit_entry() -> audit trail for compliance actions
+//!
+//! EXPORT_TABLES and ERASURE_TABLES constants define which tables are included
+//! in each operation. Erasure order respects foreign key constraints.
 
 use crate::models::{new_id, now_iso, ComplianceAuditEntry};
 

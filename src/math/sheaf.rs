@@ -1,11 +1,19 @@
-//! Sheaf cohomology for contradiction detection at ENCODING time.
+//! Sheaf cohomology for contradiction detection at encoding time.
 //!
-//! V1 applied sheaf at RECALL (harmful - penalized diverse multi-hop results).
-//! V2 runs at ENCODING ONLY, checking new facts against graph-connected facts.
+//! Python source: math/sheaf.py
 //!
-//! Coboundary: delta_0 f(e) = R_b emb_b - R_a emb_a
-//! Restriction maps by edge type: ENTITY = amplified, others = identity.
-//! Severity = ||delta_0 f(e)|| / (||R_a emb_a|| + ||R_b emb_b||).
+//! SheafChecker struct -> class SheafConsistencyChecker (math/sheaf.py)
+//!
+//! Key methods:
+//!   check_contradiction() -> check_consistency() - coboundary operator on edge
+//!
+//! Coboundary formula: delta_0 f(e) = R_b * emb_b - R_a * emb_a
+//! Restriction maps are edge-type specific:
+//!   - Entity edges: non-trivial (amplify disagreement along max-difference axis)
+//!   - Temporal edges: identity (scalar multiples cancel, tolerance for state changes)
+//!
+//! Constants:
+//!   TEMPORAL_TOLERANCE -> TEMPORAL_TOLERANCE in math/sheaf.py (0.15)
 
 use crate::models::EdgeType;
 
@@ -13,6 +21,7 @@ const EPS: f64 = 1e-12;
 
 /// Temporal tolerance: fraction of coboundary norm below which temporal
 /// edges are NOT flagged as contradictions (legitimate state changes).
+/// SYNC: must match TEMPORAL_TOLERANCE in Python math/sheaf.py
 pub const TEMPORAL_TOLERANCE: f64 = 0.15;
 
 // ---------------------------------------------------------------------------

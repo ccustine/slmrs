@@ -1,14 +1,27 @@
-//! Bayesian Trust Scorer (Beta Distribution)
+//! Bayesian trust scoring via Beta distribution conjugate priors.
 //!
-//! Per-agent and per-fact trust using conjugate Beta(alpha, beta) priors.
-//! Trust = alpha / (alpha + beta). Prior decay toward uniform when idle.
+//! Python source: trust/scorer.py
 //!
-//! This module is pure math - no database access. The storage layer
-//! handles persistence separately.
+//! TrustScorer struct -> class TrustScorer (trust/scorer.py)
+//!
+//! Trust formula: trust = alpha / (alpha + beta)
+//! Alpha/beta encode positive/negative evidence as a Beta distribution.
+//!
+//! Key methods:
+//!   compute_trust()  -> get_agent_trust() / get_fact_trust() - Beta mean
+//!   decode_beta()    -> internal decode from (trust_score, evidence_count)
+//!   encode_beta()    -> internal encode to (trust_score, evidence_count)
+//!   update_on_event() -> record_signal() - adjust alpha/beta per signal type
+//!   idle_decay()     -> update_on_access() - decay toward prior after 30 days idle
+//!
+//! Signal weights match Python: store_success(+1,0), recall_hit(+0.5,0),
+//! contradiction(0,+3), deletion(0,+1.5).
+//! Constants: DEFAULT_ALPHA/BETA=1.0, DECAY_IDLE_DAYS=30, DECAY_RATE=0.05.
 
 use crate::models::{new_id, now_iso, TrustScore};
 
 // Default Beta(1,1) = uniform prior => trust 0.5
+/// SYNC: must match _DEFAULT_ALPHA/_DEFAULT_BETA in Python trust/scorer.py
 const DEFAULT_ALPHA: f64 = 1.0;
 const DEFAULT_BETA: f64 = 1.0;
 const DEFAULT_TRUST: f64 = 0.5;
@@ -20,6 +33,7 @@ const CONTRADICTION_WEIGHT: f64 = 3.0;
 const DELETION_WEIGHT: f64 = 1.5;
 
 // Prior decay: days of inactivity before decay starts, and rate per day
+/// SYNC: must match _DECAY_IDLE_DAYS in Python trust/scorer.py
 const DECAY_IDLE_DAYS: f64 = 30.0;
 const DECAY_RATE: f64 = 0.05; // 5% per day toward prior
 

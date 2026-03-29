@@ -1,8 +1,21 @@
 //! Temporal parser - 3-date model for memory enrichment.
 //!
+//! Python source: encoding/temporal_parser.py
+//!
+//! TemporalParser struct -> class TemporalParser (encoding/temporal_parser.py)
+//!
+//! Key methods:
+//!   parse_session_date()     -> parse_session_date() - normalize date strings
+//!   extract_dates_from_text() -> extract_dates_from_text() - 8-pass date extraction
+//!   enrich_fact()            -> called inline in engine.store()
+//!
+//! Recognized patterns (same as Python):
+//!   ISO dates, US dates, written dates, month-year, relative ("last Tuesday"),
+//!   ago ("3 days ago"), future ("in 2 weeks"), duration ("from X to Y"),
+//!   vague terms ("yesterday", "recently", "soon").
+//!
 //! Extracts observation_date, referenced_date, and temporal intervals
-//! from session dates and fact content. Handles ISO, US, relative,
-//! and vague temporal expressions.
+//! from session dates and fact content.
 
 use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
 use once_cell::sync::Lazy;

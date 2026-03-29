@@ -1,7 +1,12 @@
-//! Weighted Reciprocal Rank Fusion (RRF)
+//! Weighted Reciprocal Rank Fusion (RRF) for multi-channel result merging.
 //!
-//! Single-pass RRF with k=60 for diverse retrieval.
-//! Formula: fused_score += weight[ch] / (k + rank[ch])
+//! Python source: retrieval/fusion.py
+//!
+//! weighted_rrf() -> weighted_rrf() (retrieval/fusion.py)
+//!
+//! Single-pass RRF with configurable k (default 60).
+//! Fuses ranked lists from semantic, BM25, entity_graph, and temporal channels.
+//! Each channel's contribution is scaled by its weight from ChannelWeights config.
 
 use std::collections::{HashMap, HashSet};
 

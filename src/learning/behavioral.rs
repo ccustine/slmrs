@@ -1,9 +1,18 @@
-//! Behavioral Pattern Detection
+//! Behavioral pattern detection - tracks query habits and preferences.
 //!
-//! Track query patterns (time of day, query type, entity preferences)
-//! and detect co-retrieval patterns, channel performance, and topic preferences.
+//! Python source: learning/behavioral.py
 //!
-//! Creates BehavioralPattern records for storage by the caller.
+//! BehavioralTracker struct -> class BehavioralTracker (learning/behavioral.py)
+//!
+//! Key methods:
+//!   record_query()          -> record_query() - generate pattern upserts
+//!   extract_active_hours()  -> extract_active_hours() - time-of-day patterns
+//!   query_type_distribution() -> query_type_distribution() - type frequency
+//!   compute_confidence()    -> compute_confidence() - Bayesian confidence
+//!   simple_confidence()     -> simple_confidence() - count-based confidence
+//!
+//! Tracks: query frequency by type, active hours, entity preferences.
+//! Constants: MIN_EVIDENCE=3, TRANSFER_MIN_CONFIDENCE=0.7 match Python.
 
 use std::collections::HashMap;
 

@@ -1,7 +1,16 @@
 //! Signal type inference from text content.
 //!
-//! Keyword-based detection of 6 signal types (factual, emotional, temporal,
-//! opinion, request, social). Used to adjust retrieval channel weights.
+//! Python source: encoding/signal_inference.py
+//!
+//! Functions:
+//!   infer_signal()       -> infer_signal() - returns primary SignalType
+//!   infer_signal_scores() -> infer_signal_scores() - per-type score map
+//!
+//! Detects 6 signal types via keyword regex:
+//!   Factual (default), Emotional, Temporal, Opinion, Request, Social
+//!
+//! Regex patterns and priority order match Python's signal_inference.py.
+//! Used to adjust retrieval channel weights based on content type.
 
 use once_cell::sync::Lazy;
 use regex::Regex;

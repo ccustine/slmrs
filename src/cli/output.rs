@@ -1,12 +1,25 @@
-//! CLI output formatting.
+//! CLI output formatting - JSON envelope and text helpers.
 //!
-//! JSON envelope for `--json` mode and text formatting helpers.
+//! Python source: cli/json_output.py
+//!
+//! JsonEnvelope struct -> json_print() envelope format in cli/json_output.py
+//! NextAction struct   -> next_actions list in JSON output
+//!
+//! Functions:
+//!   json_success()             -> json_print() with success=True
+//!   json_success_with_actions() -> json_print() with next_actions
+//!   json_error()               -> json_print() with success=False
+//!
+//! All JSON output follows the Python agent-native format:
+//! { success, command, version, data, error, next_actions }
 
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+fn version() -> String {
+    crate::build_version()
+}
 
 /// Standard JSON envelope matching the Python agent-native format.
 #[derive(Debug, Serialize)]
@@ -33,7 +46,7 @@ pub fn json_success(command: &str, data: Value) {
     let envelope = JsonEnvelope {
         success: true,
         command: command.to_string(),
-        version: VERSION.to_string(),
+        version: version(),
         data: Some(data),
         error: None,
         next_actions: None,
@@ -50,7 +63,7 @@ pub fn json_success_with_actions(
     let envelope = JsonEnvelope {
         success: true,
         command: command.to_string(),
-        version: VERSION.to_string(),
+        version: version(),
         data: Some(data),
         error: None,
         next_actions: if actions.is_empty() {
@@ -70,7 +83,7 @@ pub fn json_error(command: &str, code: &str, message: &str) {
     let envelope = JsonEnvelope {
         success: false,
         command: command.to_string(),
-        version: VERSION.to_string(),
+        version: version(),
         data: None,
         error: Some(serde_json::to_value(err).unwrap()),
         next_actions: None,

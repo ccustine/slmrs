@@ -1,7 +1,16 @@
-//! BM25Plus Keyword Search Channel
+//! BM25Plus keyword search channel.
 //!
-//! Self-contained BM25+ implementation. No external BM25 crate needed.
-//! Tokenizer: regex pattern [a-zA-Z0-9][\w'-]*[a-zA-Z0-9]|[a-zA-Z0-9]
+//! Python source: retrieval/bm25_channel.py
+//!
+//! Bm25Channel struct -> class BM25Channel (retrieval/bm25_channel.py)
+//!
+//! Key methods:
+//!   build_from_facts() -> ensure_loaded() - build index from fact corpus
+//!   search()           -> search() - BM25+ scoring with tokenized query
+//!   tokenize()         -> tokenize() - lowercase, split, stopword removal
+//!
+//! Self-contained BM25+ implementation (Python uses rank_bm25 library).
+//! Python version persists the index; Rust rebuilds from facts on each use.
 
 use std::collections::{HashMap, HashSet};
 use regex::Regex;
@@ -12,6 +21,7 @@ use crate::models::AtomicFact;
 // Stopwords
 // ---------------------------------------------------------------------------
 
+/// SYNC: stopword list must match Python retrieval/bm25_channel.py tokenize()
 fn stopwords() -> HashSet<&'static str> {
     [
         "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",

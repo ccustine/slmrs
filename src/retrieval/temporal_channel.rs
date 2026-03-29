@@ -1,7 +1,14 @@
-//! Temporal Retrieval Channel
+//! Temporal retrieval channel - date-aware proximity search.
 //!
-//! Date-aware retrieval using referenced_date, observation_date, and intervals.
+//! Python source: retrieval/temporal_channel.py
+//!
+//! TemporalChannel struct -> class TemporalChannel (retrieval/temporal_channel.py)
+//!
+//! search() -> search() - score facts by temporal proximity to query dates
+//!
+//! Checks referenced_date, observation_date, and interval overlap.
 //! Returns empty when query has no temporal signal.
+//! Proximity scoring uses Gaussian decay around target date.
 
 use chrono::{NaiveDateTime, NaiveDate, DateTime, Utc};
 use regex::Regex;

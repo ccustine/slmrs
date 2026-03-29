@@ -1,7 +1,17 @@
-//! Provenance Tracking
+//! Provenance tracking - records who/what created each memory.
 //!
-//! Records who/what created each memory and how. Provides a SHA-256
-//! hash chain for tamper-proof audit trail verification.
+//! Python source: trust/provenance.py
+//!
+//! ProvenanceTracker struct -> class ProvenanceTracker (trust/provenance.py)
+//!
+//! Key methods:
+//!   create_record()    -> create_record() - build ProvenanceRecord
+//!   compute_hash()     -> compute_hash() - SHA-256 chain linking
+//!   verify_integrity() -> verify_integrity() - validate hash chain
+//!
+//! Implements data lineage tracking for EU AI Act Article 10 compliance.
+//! Python version also has trust/gate.py (trust gates) and trust/signals.py
+//! (signal recording, burst detection) which are not yet ported.
 
 use sha2::{Digest, Sha256};
 

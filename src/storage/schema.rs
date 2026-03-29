@@ -1,11 +1,16 @@
-//! SuperLocalMemory V3 - Database Schema (DDL)
+//! Database schema (DDL) - all table definitions, indexes, FTS5, and triggers.
 //!
-//! All table definitions, indexes, FTS5 virtual table, and sync triggers.
-//! Mirrors the Python schema.py exactly. Safe to call repeatedly (IF NOT EXISTS).
+//! Python source: storage/schema.py
+//!
+//! create_all_tables() -> create_all_tables() in storage/schema.py
+//!
+//! Tables mirror the Python schema exactly. Safe to call repeatedly (IF NOT EXISTS).
+//! Seeds schema_version row and default profile on first run.
 
 use rusqlite::Connection;
 
 /// Schema version for migration tracking.
+/// SYNC: schema must be compatible with Python storage/schema.py tables
 pub const SCHEMA_VERSION: i32 = 1;
 
 /// Create every table, index, trigger, and FTS5 virtual table.

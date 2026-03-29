@@ -1,17 +1,24 @@
 //! Encoding pipeline - the main 11-step pipeline orchestrator.
 //!
-//! Chains all encoding steps together:
-//! 1. Entropy gate (filter low-info content)
-//! 2. Fact extraction (rule-based, Mode A)
-//! 3. Entity extraction (regex heuristics)
-//! 4. Entity resolution (Jaro-Winkler matching)
-//! 5. Type routing (keyword classification)
-//! 6. Temporal parsing (3-date model)
-//! 7. Emotional tagging (VADER sentiment)
-//! 8. Signal inference (6 signal types)
-//! 9. Consolidation (dedup/update/supersede)
-//! 10. Graph building (entity, temporal, causal edges)
-//! 11. Importance re-scoring (emotional boost)
+//! Python source: core/engine.py -> MemoryEngine.store() method
+//!
+//! The Python version lives in the engine's store() method rather than a
+//! separate pipeline module. The Rust port extracts it for clarity.
+//!
+//! Pipeline steps (matching Python's store flow):
+//!  1. Entropy gate       -> EntropyGate.should_pass()
+//!  2. Fact extraction    -> FactExtractor.extract_facts()
+//!  3-4. Entity resolution -> EntityResolver.resolve()
+//!  5. Type routing       -> TypeRouter.classify()
+//!  6. Temporal parsing   -> TemporalParser.parse()
+//!  7. Emotional tagging  -> emotional.tag_emotion()
+//!  8. Signal inference   -> signal_inference.infer_signal()
+//!  9. Consolidation      -> MemoryConsolidator.consolidate()
+//!  10. Graph building    -> GraphBuilder.build_edges()
+//!  11. Importance re-scoring -> emotional.emotional_importance_boost()
+//!
+//! Python also runs: ObservationBuilder, SceneBuilder, ANN index update,
+//! ProvenanceTracker, TrustScorer signal - these are not yet wired here.
 
 use crate::config::EncodingConfig;
 use crate::models::{AtomicFact, GraphEdge};
@@ -85,7 +92,11 @@ pub fn encode(
         fact.profile_id = profile_id.to_string();
     }
 
-    // Step 5: Type routing (keyword classification)
+    // Step 5: Type routing (keyword classification - Mode A only)
+    // Note: Mode B/C uses LLM extraction which sets fact_type directly.
+    // This keyword reclassification is only appropriate for Mode A rule-based facts.
+    // The MemoryEngine.store() path in engine.rs does NOT call this pipeline for
+    // Mode B/C, so LLM-assigned types are preserved.
     facts = type_router::route_facts(facts);
 
     // Step 6: Temporal parsing

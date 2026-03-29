@@ -1,7 +1,15 @@
-//! Outcome Tracking
+//! Outcome tracking - records success/failure/partial outcomes for retrieval.
 //!
-//! Records success/failure/partial outcomes for retrieval actions
-//! and feeds results into the adaptive learning signals.
+//! Python source: learning/outcomes.py
+//!
+//! OutcomeTracker struct -> outcome tracking logic in learning/outcomes.py
+//!
+//! Key methods:
+//!   record_outcome()  -> record_outcome() - create ActionOutcome record
+//!   success_rate()    -> success_rate() - ratio of successful outcomes
+//!   count_by_type()   -> count_by_type() - frequency per OutcomeType
+//!
+//! OutcomeType enum: Success, Failure, Partial (matches Python).
 
 use std::collections::HashMap;
 

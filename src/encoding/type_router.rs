@@ -1,7 +1,16 @@
 //! Typed memory router - classifies facts into typed stores.
 //!
-//! Mode A: keyword-based classification (zero LLM).
-//! Routes facts as episodic, semantic, opinion, or temporal.
+//! Python source: encoding/type_router.py
+//!
+//! Mode A keyword-based classification (zero LLM).
+//!
+//! Functions:
+//!   classify_keywords() -> TypeRouter.classify() - keyword pattern matching
+//!   route_facts()       -> batch classification of fact_type field
+//!
+//! Python's TypeRouter is a class; Rust uses standalone functions since no
+//! state is needed for Mode A keyword classification.
+//! Regex patterns match Python's OPINION_MARKERS, TEMPORAL_MARKERS, EPISODIC_MARKERS.
 
 use once_cell::sync::Lazy;
 use regex::Regex;

@@ -1,7 +1,44 @@
-//! SuperLocalMemory MCP Server
+//! MCP server - async stdio transport with rmcp.
 //!
-//! Async MCP server over stdio using rmcp. Lazy-initializes the engine
-//! (DatabaseManager + SLMConfig) on first tool call.
+//! Python source: mcp/server.py
+//!
+//! SlmrsServer struct -> FastMCP("SuperLocalMemory V3") in mcp/server.py
+//! Engine struct      -> get_engine() lazy singleton in mcp/server.py
+//!
+//! Tool methods map to Python's registered tools:
+//!   remember()        -> tools_core.py: remember
+//!   recall()          -> tools_core.py: recall
+//!   search()          -> tools_core.py: search
+//!   list_recent()     -> tools_core.py: list_recent
+//!   fetch()           -> tools_core.py: fetch
+//!   delete_memory()   -> tools_core.py: delete_memory
+//!   update_memory()   -> tools_core.py: update_memory
+//!   memory_used()     -> tools_core.py: memory_used
+//!   observe()         -> tools_active.py: observe
+//!   get_status()      -> tools_core.py: status
+//!   get_mode()        -> tools_v3.py: get_mode
+//!   set_mode()        -> tools_v3.py: set_mode
+//!   switch_profile()  -> tools_core.py: switch_profile
+//!   health()          -> tools_v3.py: health
+//!   session_init()    -> tools_active.py: session_init
+//!   build_graph()     -> tools_v3.py: build_graph
+//!   recall_trace()    -> tools_v3.py: recall_trace
+//!   get_version()     -> tools_core.py: version
+//!   report_outcome()  -> tools_v28.py: report_outcome
+//!   report_feedback() -> tools_v28.py: report_feedback
+//!   get_lifecycle_status() -> tools_v28.py: lifecycle_status
+//!   compact_memories() -> tools_v28.py: compact
+//!   set_retention_policy() -> tools_v28.py: set_retention
+//!   consistency_check() -> tools_v3.py: consistency_check
+//!   audit_trail()     -> tools_v28.py: audit_trail
+//!   backup_status()   -> tools_v28.py: backup_status
+//!   get_attribution() -> tools_core.py: get_attribution
+//!   get_learned_patterns() -> tools_active.py: learned_patterns
+//!   correct_pattern()   -> tools_active.py: correct_pattern
+//!   get_behavioral_patterns() -> tools_active.py: behavioral_patterns
+//!
+//! Python uses lazy singleton via get_engine(); Rust uses Mutex<Option<Engine>>
+//! with ensure_engine() for lazy initialization on first tool call.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -17,39 +54,21 @@ use serde_json::json;
 
 use crate::config::{self, SLMConfig, ForModeOpts};
 use crate::compliance::lifecycle::LifecycleManager;
+use crate::encoding::graph_builder::GraphBuilder;
+use crate::engine::MemoryEngine;
 use crate::learning::adaptive::{AdaptiveLearner, FeedbackInput};
 use crate::learning::outcome::{OutcomeTracker, OutcomeType};
+use crate::math::sheaf::SheafChecker;
 use crate::models::*;
-use crate::storage::database::DatabaseManager;
 
 use super::tools::*;
 
 // ---------------------------------------------------------------------------
-// Engine - shared state for all tool/resource handlers
-// ---------------------------------------------------------------------------
-
-pub struct Engine {
-    pub db: DatabaseManager,
-    pub config: SLMConfig,
-    pub profile_id: String,
-}
-
-impl Engine {
-    pub fn initialize(config: SLMConfig) -> anyhow::Result<Self> {
-        let db_path = config.resolved_db_path();
-        let db = DatabaseManager::new(&db_path)?;
-        let profile_id = config.active_profile.clone();
-        Ok(Self {
-            db,
-            config,
-            profile_id,
-        })
-    }
-}
-
-// ---------------------------------------------------------------------------
 // SlmrsServer
 // ---------------------------------------------------------------------------
+
+/// Type alias for the shared engine used by MCP tool handlers.
+type Engine = MemoryEngine;
 
 pub struct SlmrsServer {
     tool_router: ToolRouter<Self>,
@@ -67,7 +86,7 @@ impl SlmrsServer {
         let mut guard = self.engine.lock().map_err(|e| format!("lock poisoned: {e}"))?;
         if guard.is_none() {
             let config = SLMConfig::load(None).map_err(|e| format!("config load failed: {e}"))?;
-            let engine = Engine::initialize(config).map_err(|e| format!("engine init failed: {e}"))?;
+            let engine = MemoryEngine::initialize(config).map_err(|e| format!("engine init failed: {e}"))?;
             *guard = Some(engine);
         }
         Ok(())
@@ -116,49 +135,17 @@ impl SlmrsServer {
     #[tool(description = "Store content to memory with intelligent indexing")]
     fn remember(&self, Parameters(p): Parameters<RememberParams>) -> String {
         let result = self.with_engine(|engine| {
-            let memory_id = new_id();
-
-            // Insert parent memory record first (FK constraint)
-            let memory = MemoryRecord {
-                memory_id: memory_id.clone(),
-                profile_id: engine.profile_id.clone(),
-                content: p.content.clone(),
-                session_id: p.session_id.clone(),
-                role: "user".into(),
-                created_at: now_iso(),
-                ..Default::default()
-            };
-            engine.db.store_memory(&memory).map_err(|e| e.to_string())?;
-
-            let fact = AtomicFact {
-                fact_id: new_id(),
-                memory_id,
-                profile_id: engine.profile_id.clone(),
-                content: p.content.clone(),
-                fact_type: FactType::Semantic,
-                importance: (p.importance as f64) / 10.0,
-                session_id: p.session_id.clone(),
-                created_at: now_iso(),
-                ..Default::default()
-            };
-            engine.db.store_fact(&fact).map_err(|e| e.to_string())?;
-
-            // Store audit entry
-            let audit = ComplianceAuditEntry {
-                audit_id: new_id(),
-                profile_id: engine.profile_id.clone(),
-                action: "store".into(),
-                target_type: "fact".into(),
-                target_id: fact.fact_id.clone(),
-                details: format!("Stored via MCP by {}", p.agent_id),
-                timestamp: now_iso(),
-            };
-            let _ = engine.db.store_audit_entry(&audit);
+            let rt = tokio::runtime::Handle::current();
+            let importance = (p.importance as f64) / 10.0;
+            let sr = engine.store(&p.content, &p.session_id, importance, &p.agent_id, &rt)
+                .map_err(|e| e.to_string())?;
 
             Ok(json!({
                 "success": true,
-                "fact_ids": [fact.fact_id],
-                "count": 1
+                "fact_ids": sr.fact_ids,
+                "count": sr.fact_ids.len(),
+                "has_embedding": sr.has_embedding,
+                "extraction_mode": sr.extraction_mode,
             }))
         });
         match result {
@@ -171,28 +158,50 @@ impl SlmrsServer {
     #[tool(description = "Search memories by semantic query with multi-channel retrieval")]
     fn recall(&self, Parameters(p): Parameters<RecallParams>) -> String {
         let result = self.with_engine(|engine| {
-            // Use FTS as the primary recall channel for now
-            let facts = engine.db.search_fts(&p.query, p.limit)
+            let rt = tokio::runtime::Handle::current();
+            let rr = engine.recall(&p.query, p.limit as usize, &rt)
                 .map_err(|e| e.to_string())?;
 
-            let items: Vec<serde_json::Value> = facts.iter().map(|f| {
-                let _ = engine.db.increment_access_count(&f.fact_id);
+            let limit = (p.limit as usize).min(rr.response.results.len());
+            let items: Vec<serde_json::Value> = rr.response.results[..limit].iter().map(|r| {
                 json!({
-                    "fact_id": f.fact_id,
-                    "content": f.content,
-                    "fact_type": f.fact_type.as_str(),
-                    "confidence": f.confidence,
-                    "score": 1.0,
+                    "fact_id": r.fact.fact_id,
+                    "content": r.fact.content,
+                    "fact_type": r.fact.fact_type.as_str(),
+                    "confidence": r.confidence,
+                    "score": (r.score * 10000.0).round() / 10000.0,
+                    "channel_scores": r.channel_scores,
                 })
             }).collect();
 
             let count = items.len();
-            Ok(json!({
+            let mut result = json!({
                 "success": true,
                 "results": items,
                 "count": count,
-                "query_type": "fts",
-            }))
+                "retrieval_mode": rr.retrieval_mode,
+                "query_type": rr.response.query_type,
+                "channel_weights": rr.response.channel_weights,
+                "total_candidates": rr.response.total_candidates,
+                "retrieval_time_ms": (rr.response.retrieval_time_ms * 100.0).round() / 100.0,
+                "has_semantic": rr.has_semantic,
+            });
+
+            // Include round info for agentic retrieval
+            if !rr.rounds.is_empty() {
+                let round_info: Vec<serde_json::Value> = rr.rounds.iter().map(|r| {
+                    json!({
+                        "round": r.round_num,
+                        "query": r.query,
+                        "result_count": r.result_count,
+                        "avg_score": (r.avg_score * 1000.0).round() / 1000.0,
+                        "is_sufficient": r.is_sufficient,
+                    })
+                }).collect();
+                result["rounds"] = json!(round_info);
+            }
+
+            Ok(result)
         });
         match result {
             Ok(v) => v.to_string(),
@@ -491,14 +500,38 @@ impl SlmrsServer {
 
     /// Get learned behavioral patterns (interests, refinements, archival habits).
     #[tool(description = "Get learned behavioral patterns")]
-    fn get_learned_patterns(&self, Parameters(_p): Parameters<GetLearnedPatternsParams>) -> String {
-        let result = self.with_engine(|_engine| {
-            // Return empty patterns for now - behavioral store queries not yet wired
+    fn get_learned_patterns(&self, Parameters(p): Parameters<GetLearnedPatternsParams>) -> String {
+        let result = self.with_engine(|engine| {
+            let pid = &engine.profile_id;
+            let all_patterns = engine.db.get_behavioral_patterns(pid, p.limit)
+                .map_err(|e| e.to_string())?;
+
+            // Filter by pattern_type if specified
+            let patterns: Vec<_> = if p.pattern_type.is_empty() {
+                all_patterns
+            } else {
+                all_patterns.into_iter()
+                    .filter(|bp| bp.pattern_type == p.pattern_type)
+                    .collect()
+            };
+
+            let items: Vec<serde_json::Value> = patterns.iter().map(|bp| {
+                json!({
+                    "pattern_id": bp.pattern_id,
+                    "pattern_type": bp.pattern_type,
+                    "pattern_key": bp.pattern_key,
+                    "pattern_value": bp.pattern_value,
+                    "confidence": bp.confidence,
+                    "observation_count": bp.observation_count,
+                    "last_updated": bp.last_updated,
+                })
+            }).collect();
+
+            let count = items.len();
             Ok(json!({
                 "success": true,
-                "patterns": [],
-                "count": 0,
-                "note": "Behavioral pattern queries will be available when learning pipeline is complete",
+                "patterns": items,
+                "count": count,
             }))
         });
         match result {
@@ -518,6 +551,9 @@ impl SlmrsServer {
     }
 
     /// Rebuild knowledge graph edges for all facts in the active profile.
+    ///
+    /// Python source: tools_v3.py - build_graph()
+    /// Loads all facts, runs GraphBuilder.build_edges(), stores each edge.
     #[tool(description = "Rebuild knowledge graph edges for all facts")]
     fn build_graph(&self, Parameters(p): Parameters<BuildGraphParams>) -> String {
         let result = self.with_engine(|engine| {
@@ -530,10 +566,19 @@ impl SlmrsServer {
                 .map_err(|e| e.to_string())?;
             let fact_count = facts.len();
 
+            let builder = GraphBuilder::new(pid);
+            let edges = builder.build_edges(&facts);
+            let edge_count = edges.len();
+
+            for edge in &edges {
+                engine.db.store_edge(edge)
+                    .map_err(|e| e.to_string())?;
+            }
+
             Ok(json!({
                 "success": true,
                 "facts_processed": fact_count,
-                "note": "Graph rebuild queued - edge builder runs on next encoding pass",
+                "edges_created": edge_count,
             }))
         });
         match result {
@@ -551,7 +596,7 @@ impl SlmrsServer {
     fn get_version(&self) -> String {
         json!({
             "success": true,
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::build_version(),
             "runtime": "rust",
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -641,23 +686,28 @@ impl SlmrsServer {
                         "db_size_mb": (db_size_mb * 100.0).round() / 100.0,
                     },
                     "embedder": {
-                        "status": "pending",
+                        "status": if engine.embedder.is_available() { "ok" } else { "disabled" },
                         "model": engine.config.embedding.model_name,
+                        "provider": if engine.config.embedding.is_cloud() { "cloud" }
+                                   else if engine.config.embedding.is_ollama() { "ollama" }
+                                   else { "local" },
                     },
                     "llm": {
                         "status": if engine.config.llm.is_available() { "configured" } else { "disabled" },
                         "provider": engine.config.llm.provider,
                     },
                     "fisher_rao": {
-                        "status": "pending",
+                        "status": "ok",
                         "temperature": engine.config.math.fisher_temperature,
+                        "mode": engine.config.math.fisher_mode,
                     },
                     "sheaf": {
-                        "status": if engine.config.math.sheaf_at_encoding { "configured" } else { "disabled" },
+                        "status": if engine.config.math.sheaf_at_encoding { "ok" } else { "disabled" },
                         "threshold": engine.config.math.sheaf_contradiction_threshold,
                     },
                     "langevin": {
-                        "status": "pending",
+                        "status": "ok",
+                        "facts_with_position": engine.db.count_langevin_facts(pid).unwrap_or(0),
                     },
                 },
             }))
@@ -676,13 +726,74 @@ impl SlmrsServer {
             let facts = engine.db.get_facts_by_profile(pid, p.limit)
                 .map_err(|e| e.to_string())?;
 
-            // Sheaf consistency checker is not yet wired - report status
+            // Build fact lookup by ID
+            let fact_map: HashMap<String, &crate::models::AtomicFact> = facts.iter()
+                .map(|f| (f.fact_id.clone(), f))
+                .collect();
+
+            // Load graph edges for entity connections
+            let edges = engine.db.get_edges_by_profile(pid)
+                .map_err(|e| e.to_string())?;
+
+            let checker = SheafChecker::new(engine.config.math.sheaf_contradiction_threshold);
+            let mut contradictions: Vec<serde_json::Value> = Vec::new();
+            let max_edges = engine.config.math.sheaf_max_edges_per_check;
+
+            // Check entity edges between facts that both have embeddings
+            for edge in edges.iter().take(max_edges) {
+                if edge.edge_type != EdgeType::Entity {
+                    continue;
+                }
+
+                let fact_a = match fact_map.get(&edge.source_id) {
+                    Some(f) => f,
+                    None => continue,
+                };
+                let fact_b = match fact_map.get(&edge.target_id) {
+                    Some(f) => f,
+                    None => continue,
+                };
+
+                let emb_a = match &fact_a.embedding {
+                    Some(e) if !e.is_empty() => e,
+                    _ => continue,
+                };
+                let emb_b = match &fact_b.embedding {
+                    Some(e) if !e.is_empty() => e,
+                    _ => continue,
+                };
+
+                // Convert f32 embeddings to f64 for SheafChecker
+                let emb_a_f64: Vec<f64> = emb_a.iter().map(|&v| v as f64).collect();
+                let emb_b_f64: Vec<f64> = emb_b.iter().map(|&v| v as f64).collect();
+
+                if let Some(mut contradiction) = checker.check_contradiction(
+                    &emb_a_f64, &emb_b_f64, edge.edge_type,
+                ) {
+                    contradiction.fact_id_a = edge.source_id.clone();
+                    contradiction.fact_id_b = edge.target_id.clone();
+
+                    contradictions.push(json!({
+                        "fact_id_a": contradiction.fact_id_a,
+                        "fact_id_b": contradiction.fact_id_b,
+                        "severity": (contradiction.severity * 10000.0).round() / 10000.0,
+                        "edge_type": contradiction.edge_type.as_str(),
+                        "description": contradiction.description,
+                        "content_a": fact_a.content.chars().take(80).collect::<String>(),
+                        "content_b": fact_b.content.chars().take(80).collect::<String>(),
+                    }));
+                }
+            }
+
+            let total = contradictions.len();
             Ok(json!({
                 "success": true,
                 "facts_checked": facts.len(),
-                "contradictions": [],
-                "total_contradictions": 0,
-                "note": "Sheaf consistency checker will be active when math pipeline is fully wired",
+                "edges_checked": edges.iter().take(max_edges)
+                    .filter(|e| e.edge_type == EdgeType::Entity).count(),
+                "contradictions": contradictions,
+                "total_contradictions": total,
+                "threshold": engine.config.math.sheaf_contradiction_threshold,
             }))
         });
         match result {
@@ -695,32 +806,52 @@ impl SlmrsServer {
     #[tool(description = "Recall with per-channel score breakdown for debugging retrieval")]
     fn recall_trace(&self, Parameters(p): Parameters<RecallTraceParams>) -> String {
         let result = self.with_engine(|engine| {
-            let facts = engine.db.search_fts(&p.query, p.limit)
+            let rt = tokio::runtime::Handle::current();
+            let rr = engine.recall(&p.query, p.limit as usize, &rt)
                 .map_err(|e| e.to_string())?;
 
-            let items: Vec<serde_json::Value> = facts.iter().map(|f| {
+            let limit = (p.limit as usize).min(rr.response.results.len());
+            let items: Vec<serde_json::Value> = rr.response.results[..limit].iter().map(|r| {
                 json!({
-                    "fact_id": f.fact_id,
-                    "content": f.content,
-                    "final_score": 1.0,
-                    "confidence": f.confidence,
-                    "trust_score": 0.5,
-                    "channel_scores": {"fts": 1.0},
-                    "fact_type": f.fact_type.as_str(),
-                    "lifecycle": f.lifecycle.as_str(),
-                    "access_count": f.access_count,
+                    "fact_id": r.fact.fact_id,
+                    "content": r.fact.content,
+                    "final_score": (r.score * 10000.0).round() / 10000.0,
+                    "confidence": r.confidence,
+                    "trust_score": r.trust_score,
+                    "channel_scores": r.channel_scores,
+                    "fact_type": r.fact.fact_type.as_str(),
+                    "lifecycle": r.fact.lifecycle.as_str(),
+                    "access_count": r.fact.access_count,
                 })
             }).collect();
 
             let count = items.len();
-            Ok(json!({
+            let mut result = json!({
                 "success": true,
                 "results": items,
                 "count": count,
-                "query_type": "fts",
-                "channel_weights": {"fts": 1.0},
-                "total_candidates": count,
-            }))
+                "retrieval_mode": rr.retrieval_mode,
+                "query_type": rr.response.query_type,
+                "channel_weights": rr.response.channel_weights,
+                "total_candidates": rr.response.total_candidates,
+                "retrieval_time_ms": (rr.response.retrieval_time_ms * 100.0).round() / 100.0,
+                "has_semantic": rr.has_semantic,
+            });
+
+            if !rr.rounds.is_empty() {
+                let round_info: Vec<serde_json::Value> = rr.rounds.iter().map(|r| {
+                    json!({
+                        "round": r.round_num,
+                        "query": r.query,
+                        "result_count": r.result_count,
+                        "avg_score": (r.avg_score * 1000.0).round() / 1000.0,
+                        "is_sufficient": r.is_sufficient,
+                    })
+                }).collect();
+                result["rounds"] = json!(round_info);
+            }
+
+            Ok(result)
         });
         match result {
             Ok(v) => v.to_string(),
@@ -818,12 +949,21 @@ impl SlmrsServer {
     /// Set memory retention policy thresholds.
     #[tool(description = "Set memory retention policy thresholds")]
     fn set_retention_policy(&self, Parameters(p): Parameters<SetRetentionPolicyParams>) -> String {
-        json!({
-            "success": true,
-            "cold_after_days": p.cold_after_days,
-            "archive_after_days": p.archive_after_days,
-            "note": "Retention policy updated",
-        }).to_string()
+        let result = self.with_engine_mut(|engine| {
+            engine.config.cold_after_days = Some(p.cold_after_days as u32);
+            engine.config.archive_after_days = Some(p.archive_after_days as u32);
+            engine.config.save(None).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "success": true,
+                "cold_after_days": p.cold_after_days,
+                "archive_after_days": p.archive_after_days,
+                "note": "Retention policy persisted to config",
+            }))
+        });
+        match result {
+            Ok(v) => v.to_string(),
+            Err(e) => json!({"success": false, "error": e}).to_string(),
+        }
     }
 
     /// Compact memory store by transitioning eligible memories to archived state.
@@ -866,14 +1006,36 @@ impl SlmrsServer {
 
     /// Get detected behavioral patterns for the active profile.
     #[tool(description = "Get detected behavioral patterns for the active profile")]
-    fn get_behavioral_patterns(&self, Parameters(_p): Parameters<GetBehavioralPatternsParams>) -> String {
-        let result = self.with_engine(|_engine| {
+    fn get_behavioral_patterns(&self, Parameters(p): Parameters<GetBehavioralPatternsParams>) -> String {
+        let result = self.with_engine(|engine| {
+            let pid = &engine.profile_id;
+            let patterns = engine.db.get_behavioral_patterns(pid, p.limit)
+                .map_err(|e| e.to_string())?;
+
+            let items: Vec<serde_json::Value> = patterns.iter().map(|bp| {
+                json!({
+                    "pattern_id": bp.pattern_id,
+                    "pattern_type": bp.pattern_type,
+                    "pattern_key": bp.pattern_key,
+                    "pattern_value": bp.pattern_value,
+                    "confidence": bp.confidence,
+                    "observation_count": bp.observation_count,
+                    "last_updated": bp.last_updated,
+                })
+            }).collect();
+
+            // Build summary by pattern_type
+            let mut summary: HashMap<String, i64> = HashMap::new();
+            for bp in &patterns {
+                *summary.entry(bp.pattern_type.clone()).or_default() += 1;
+            }
+
+            let count = items.len();
             Ok(json!({
                 "success": true,
-                "patterns": [],
-                "summary": {},
-                "count": 0,
-                "note": "Behavioral pattern tracking will be populated as the learning pipeline runs",
+                "patterns": items,
+                "summary": summary,
+                "count": count,
             }))
         });
         match result {
@@ -883,16 +1045,31 @@ impl SlmrsServer {
     }
 
     /// Get compliance audit trail for the active profile.
+    ///
+    /// Python source: tools_v28.py - audit_trail()
     #[tool(description = "Get compliance audit trail for GDPR and EU AI Act reporting")]
-    fn audit_trail(&self, Parameters(_p): Parameters<AuditTrailParams>) -> String {
-        let result = self.with_engine(|_engine| {
-            // Audit entries are stored in compliance_audit table
-            // For now return a note - full query will use a new db method
+    fn audit_trail(&self, Parameters(p): Parameters<AuditTrailParams>) -> String {
+        let result = self.with_engine(|engine| {
+            let pid = &engine.profile_id;
+            let entries = engine.db.get_audit_entries(pid, p.limit)
+                .map_err(|e| e.to_string())?;
+
+            let items: Vec<serde_json::Value> = entries.iter().map(|e| {
+                json!({
+                    "audit_id": e.audit_id,
+                    "action": e.action,
+                    "target_type": e.target_type,
+                    "target_id": e.target_id,
+                    "details": e.details,
+                    "timestamp": e.timestamp,
+                })
+            }).collect();
+
+            let count = items.len();
             Ok(json!({
                 "success": true,
-                "entries": [],
-                "count": 0,
-                "note": "Audit trail entries are recorded on store/delete/update operations",
+                "entries": items,
+                "count": count,
             }))
         });
         match result {
@@ -960,45 +1137,29 @@ impl SlmrsServer {
     #[tool(description = "Observe conversation content for automatic memory capture")]
     fn observe(&self, Parameters(p): Parameters<ObserveParams>) -> String {
         let result = self.with_engine(|engine| {
-            // Simplified auto-capture: store if content is substantial
-            if p.content.len() < 20 {
+            // Evaluate content for auto-capture worthiness
+            let (should_capture, category, confidence) =
+                MemoryEngine::evaluate_content(&p.content);
+
+            if !should_capture {
                 return Ok(json!({
                     "captured": false,
-                    "reason": "Content too short for auto-capture",
-                    "category": "unknown",
-                    "confidence": 0.0,
+                    "category": category,
+                    "confidence": confidence,
+                    "reason": "Content not significant enough for auto-capture",
                 }));
             }
 
-            // Store as an observation - parent memory record first (FK)
-            let memory_id = new_id();
-            let memory = MemoryRecord {
-                memory_id: memory_id.clone(),
-                profile_id: engine.profile_id.clone(),
-                content: p.content.clone(),
-                role: "assistant".into(),
-                created_at: now_iso(),
-                ..Default::default()
-            };
-            engine.db.store_memory(&memory).map_err(|e| e.to_string())?;
-
-            let fact = AtomicFact {
-                fact_id: new_id(),
-                memory_id,
-                profile_id: engine.profile_id.clone(),
-                content: p.content.clone(),
-                fact_type: FactType::Episodic,
-                session_id: String::new(),
-                created_at: now_iso(),
-                ..Default::default()
-            };
-            engine.db.store_fact(&fact).map_err(|e| e.to_string())?;
+            let rt = tokio::runtime::Handle::current();
+            let sr = engine.store(&p.content, "", 0.5, &p.agent_id, &rt)
+                .map_err(|e| e.to_string())?;
 
             Ok(json!({
                 "captured": true,
-                "category": "observation",
-                "confidence": 0.7,
-                "reason": "Content captured as episodic observation",
+                "category": category,
+                "confidence": confidence,
+                "reason": format!("Captured as {}", category),
+                "has_embedding": sr.has_embedding,
             }))
         });
         match result {

@@ -42,14 +42,5 @@ clap = { version = "4", features = ["derive"] }
 # HTTP
 reqwest = { version = "0.12", features = ["json"] }
 
-[[bin]]
-name = "spike-rusqlite"
-path = "src/spikes/rusqlite_compat.rs"
-
-[[bin]]
-name = "spike-mcp"
-path = "src/spikes/mcp_server.rs"
-
-[[bin]]
-name = "spike-onnx"
-path = "src/spikes/onnx_inference.rs"
+# System
+libc = "0.2"

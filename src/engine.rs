@@ -1,0 +1,504 @@
+//! MemoryEngine - unified orchestrator for store and recall operations.
+//!
+//! Python source: core/engine.py
+//!
+//! MemoryEngine struct -> class MemoryEngine (core/engine.py)
+//!
+//! This is the single entry point for all memory operations. Both the CLI and
+//! MCP server call into this engine - no duplicated orchestration logic.
+//!
+//! Key methods:
+//!   initialize()  -> __init__() + initialize() - create engine from config
+//!   store()       -> store() - extract facts, compute embeddings, persist
+//!   recall()      -> recall() - 4-channel retrieval with optional agentic mode
+//!
+//! Python's engine also manages: ObservationBuilder, SceneBuilder, ANN index,
+//! ProvenanceTracker, TrustScorer signals, adaptive ranking. These will be
+//! added as the port progresses.
+
+use std::collections::HashMap;
+use anyhow::Result;
+use tracing::info;
+
+use crate::config::SLMConfig;
+use crate::encoding;
+use crate::learning::behavioral::BehavioralTracker;
+use crate::llm::embeddings::EmbeddingService;
+use crate::llm::LlmBackbone;
+use crate::models::*;
+use crate::retrieval;
+use crate::retrieval::agentic::{AgenticRetriever, RetrievalRound};
+use crate::storage::database::DatabaseManager;
+
+// ---------------------------------------------------------------------------
+// Store result
+// ---------------------------------------------------------------------------
+
+/// Result of a store operation.
+#[derive(Debug)]
+pub struct StoreResult {
+    pub fact_ids: Vec<String>,
+    pub has_embedding: bool,
+    pub extraction_mode: String, // "llm" or "rule"
+}
+
+// ---------------------------------------------------------------------------
+// Recall result
+// ---------------------------------------------------------------------------
+
+/// Result of a recall operation.
+#[derive(Debug)]
+pub struct RecallResult {
+    pub response: RecallResponse,
+    pub has_semantic: bool,
+    pub retrieval_mode: String, // "standard" or "agentic"
+    pub rounds: Vec<RetrievalRound>,
+}
+
+// ---------------------------------------------------------------------------
+// MemoryEngine
+// ---------------------------------------------------------------------------
+
+/// Unified memory engine - single orchestrator for all store/recall operations.
+///
+/// Both CLI and MCP call into this. Matches Python's MemoryEngine (core/engine.py).
+pub struct MemoryEngine {
+    pub db: DatabaseManager,
+    pub config: SLMConfig,
+    pub profile_id: String,
+    pub embedder: EmbeddingService,
+    pub llm: Option<LlmBackbone>,
+}
+
+impl MemoryEngine {
+    /// Initialize the engine from config.
+    ///
+    /// Python source: MemoryEngine.__init__() + initialize() in core/engine.py
+    pub fn initialize(config: SLMConfig) -> Result<Self> {
+        let db_path = config.resolved_db_path();
+        let db = DatabaseManager::new(&db_path)?;
+        let profile_id = config.active_profile.clone();
+
+        let embedder = EmbeddingService::new(&config.embedding);
+        if embedder.is_available() {
+            info!(
+                "Embedding service available (provider: {})",
+                if config.embedding.is_cloud() { "cloud" }
+                else if config.embedding.is_ollama() { "ollama" }
+                else { "local" }
+            );
+        } else {
+            info!("Embedding service not available - semantic channel disabled");
+        }
+
+        let llm = if config.llm.is_available() {
+            let backbone = LlmBackbone::new(&config.llm);
+            info!(
+                "LLM backbone available (provider: {}, model: {})",
+                config.llm.provider, config.llm.model
+            );
+            Some(backbone)
+        } else {
+            info!("LLM backbone not available - using Mode A rule-based extraction");
+            None
+        };
+
+        Ok(Self {
+            db,
+            config,
+            profile_id,
+            embedder,
+            llm,
+        })
+    }
+
+    /// Store content to memory. Extracts facts, computes embeddings, persists.
+    ///
+    /// Python source: MemoryEngine.store() in core/engine.py
+    ///
+    /// In Mode B/C with LLM: extracts 2-5 structured facts via LLM.
+    ///   - fact_type is set by the LLM (no keyword reclassification needed)
+    ///   - importance is LLM-scored (normalized from 1-10 to 0.0-1.0)
+    /// In Mode A or LLM fallback: creates a single fact from the content.
+    ///   - fact_type defaults to Semantic
+    ///   - importance uses the caller-provided value
+    /// Computes embeddings + Fisher params if embedder is available.
+    pub fn store(
+        &self,
+        content: &str,
+        session_id: &str,
+        importance: f64,
+        agent_id: &str,
+        rt: &tokio::runtime::Handle,
+    ) -> Result<StoreResult> {
+        let memory_id = new_id();
+
+        // Insert parent memory record (FK constraint)
+        let memory = MemoryRecord {
+            memory_id: memory_id.clone(),
+            profile_id: self.profile_id.clone(),
+            content: content.to_string(),
+            session_id: session_id.to_string(),
+            role: "user".into(),
+            created_at: now_iso(),
+            ..Default::default()
+        };
+        self.db.store_memory(&memory)?;
+
+        // Step 1: Extract facts - LLM for Mode B/C, single fact for Mode A
+        let use_llm = matches!(self.config.mode, Mode::B | Mode::C)
+            && self.llm.is_some();
+
+        let mut facts: Vec<AtomicFact> = if use_llm {
+            let llm = self.llm.as_ref().unwrap();
+            let turns = vec![content.to_string()];
+            let llm_facts = rt.block_on(encoding::llm_extractor::extract_with_llm(
+                llm, &turns, session_id, None, "", "",
+            ));
+            if llm_facts.is_empty() {
+                info!("LLM extraction returned no facts, falling back to single fact");
+                vec![]
+            } else {
+                llm_facts
+            }
+        } else {
+            vec![]
+        };
+
+        // Fallback: single fact if LLM returned nothing or Mode A
+        if facts.is_empty() {
+            facts.push(AtomicFact {
+                fact_id: new_id(),
+                content: content.to_string(),
+                fact_type: FactType::Semantic,
+                importance,
+                session_id: session_id.to_string(),
+                created_at: now_iso(),
+                ..Default::default()
+            });
+        }
+
+        // Step 2: Compute embeddings + Fisher params, then persist
+        let mut fact_ids = Vec::new();
+        let mut has_embedding = false;
+
+        for fact in &mut facts {
+            fact.memory_id = memory_id.clone();
+            fact.profile_id = self.profile_id.clone();
+
+            if self.embedder.is_available() {
+                let texts = vec![fact.content.clone()];
+                if let Ok(mut vecs) = rt.block_on(self.embedder.embed(&texts)) {
+                    if !vecs.is_empty() && !vecs[0].is_empty() {
+                        let emb = vecs.remove(0);
+                        let fisher = EmbeddingService::compute_fisher_params(&emb);
+                        fact.embedding = Some(emb);
+                        fact.fisher_mean = Some(fisher.mean);
+                        fact.fisher_variance = Some(fisher.variance);
+                        has_embedding = true;
+                    }
+                }
+            }
+
+            self.db.store_fact(fact)?;
+            fact_ids.push(fact.fact_id.clone());
+        }
+
+        // Audit trail
+        let audit = ComplianceAuditEntry {
+            audit_id: new_id(),
+            profile_id: self.profile_id.clone(),
+            action: "store".into(),
+            target_type: "fact".into(),
+            target_id: fact_ids.join(","),
+            details: format!("Stored {} facts by {}", fact_ids.len(), agent_id),
+            timestamp: now_iso(),
+        };
+        let _ = self.db.store_audit_entry(&audit);
+
+        let extraction_mode = if use_llm && fact_ids.len() > 1 {
+            "llm".into()
+        } else {
+            "rule".into()
+        };
+
+        Ok(StoreResult {
+            fact_ids,
+            has_embedding,
+            extraction_mode,
+        })
+    }
+
+    /// Recall memories by semantic query. Uses full 4-channel retrieval with
+    /// optional agentic mode for Mode C.
+    ///
+    /// Python source: MemoryEngine.recall() in core/engine.py
+    pub fn recall(
+        &self,
+        query: &str,
+        limit: usize,
+        rt: &tokio::runtime::Handle,
+    ) -> Result<RecallResult> {
+        let facts = self.db.get_facts_by_profile(&self.profile_id, 100_000)?;
+
+        if facts.is_empty() {
+            return Ok(RecallResult {
+                response: RecallResponse {
+                    query: query.to_string(),
+                    mode: self.config.mode,
+                    results: vec![],
+                    query_type: "empty".into(),
+                    channel_weights: HashMap::new(),
+                    total_candidates: 0,
+                    retrieval_time_ms: 0.0,
+                },
+                has_semantic: false,
+                retrieval_mode: "empty".into(),
+                rounds: vec![],
+            });
+        }
+
+        // Compute query embedding
+        let query_embedding = if self.embedder.is_available() {
+            let texts = vec![query.to_string()];
+            match rt.block_on(self.embedder.embed(&texts)) {
+                Ok(mut vecs) if !vecs.is_empty() && !vecs[0].is_empty() => {
+                    Some(vecs.remove(0))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let has_semantic = query_embedding.is_some();
+        let base_weights = self.config.channel_weights.as_map();
+
+        // Mode C + LLM: agentic retrieval
+        let use_agentic = matches!(self.config.mode, Mode::C)
+            && self.llm.is_some()
+            && self.config.retrieval.agentic_max_rounds > 0;
+
+        if use_agentic {
+            let llm = self.llm.as_ref().unwrap();
+            let agentic = AgenticRetriever::default_threshold();
+            let (agentic_results, rounds) = rt.block_on(agentic.retrieve(
+                query,
+                &facts,
+                &self.config.retrieval,
+                &base_weights,
+                query_embedding.as_deref(),
+                self.config.math.fisher_temperature,
+                &self.config.math.fisher_mode,
+                llm,
+                limit,
+            ));
+
+            // Increment access counts
+            for (fact, _) in &agentic_results {
+                let _ = self.db.increment_access_count(&fact.fact_id);
+            }
+
+            // Record implicit feedback from agentic results
+            let temp_results: Vec<RetrievalResult> = agentic_results.iter()
+                .map(|(fact, score)| RetrievalResult {
+                    fact: fact.clone(),
+                    score: *score,
+                    confidence: fact.confidence,
+                    trust_score: 0.5,
+                    channel_scores: HashMap::new(),
+                    evidence_chain: vec![],
+                })
+                .collect();
+            self.record_implicit_feedback(query, &temp_results);
+
+            // Convert to RecallResponse format
+            let results: Vec<RetrievalResult> = agentic_results
+                .into_iter()
+                .map(|(fact, score)| RetrievalResult {
+                    confidence: fact.confidence,
+                    trust_score: 0.5,
+                    evidence_chain: vec![],
+                    channel_scores: HashMap::new(),
+                    score,
+                    fact,
+                })
+                .collect();
+
+            Ok(RecallResult {
+                response: RecallResponse {
+                    query: query.to_string(),
+                    mode: self.config.mode,
+                    results,
+                    query_type: "agentic".into(),
+                    channel_weights: base_weights,
+                    total_candidates: 0,
+                    retrieval_time_ms: 0.0,
+                },
+                has_semantic,
+                retrieval_mode: "agentic".into(),
+                rounds,
+            })
+        } else {
+            // Standard 4-channel retrieval
+            let response = retrieval::engine::recall(
+                query,
+                &facts,
+                &self.config.retrieval,
+                &base_weights,
+                query_embedding.as_deref(),
+                self.config.math.fisher_temperature,
+                &self.config.math.fisher_mode,
+                None,
+            );
+
+            // Increment access counts + record implicit feedback
+            for r in &response.results {
+                let _ = self.db.increment_access_count(&r.fact.fact_id);
+            }
+            self.record_implicit_feedback(query, &response.results);
+
+            Ok(RecallResult {
+                response,
+                has_semantic,
+                retrieval_mode: "standard".into(),
+                rounds: vec![],
+            })
+        }
+    }
+
+    /// Record implicit learning signals from a recall operation.
+    ///
+    /// Python source: _cli_record_signals() in cli/commands.py,
+    /// and inline signal recording in core/engine.py recall()
+    ///
+    /// Records:
+    ///   - "recall_hit" for the top result
+    ///   - "co_retrieval" for pairs of top-5 results (strengthens connections)
+    fn record_implicit_feedback(&self, query: &str, results: &[RetrievalResult]) {
+        if results.is_empty() {
+            return;
+        }
+
+        let now = now_iso();
+        let pid = &self.profile_id;
+
+        // Record "recall_hit" for top result
+        let top = &results[0];
+        let _ = self.db.store_feedback_record(&FeedbackRecord {
+            feedback_id: new_id(),
+            profile_id: pid.clone(),
+            query: query.to_string(),
+            fact_id: top.fact.fact_id.clone(),
+            feedback_type: "recall_hit".into(),
+            dwell_time_ms: 0,
+            timestamp: now.clone(),
+        });
+
+        // Record "co_retrieval" for top-5 pairs
+        let top_n = results.len().min(5);
+        for i in 0..top_n {
+            for j in (i + 1)..top_n {
+                let _ = self.db.store_feedback_record(&FeedbackRecord {
+                    feedback_id: new_id(),
+                    profile_id: pid.clone(),
+                    query: query.to_string(),
+                    fact_id: format!("{}:{}", results[i].fact.fact_id, results[j].fact.fact_id),
+                    feedback_type: "co_retrieval".into(),
+                    dwell_time_ms: 0,
+                    timestamp: now.clone(),
+                });
+            }
+        }
+
+        // Record winning channel as a behavioral pattern
+        if !top.channel_scores.is_empty() {
+            if let Some((winning_channel, _score)) = top
+                .channel_scores
+                .iter()
+                .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            {
+                let pattern_type = "winning_channel";
+                let pattern_key = winning_channel.clone();
+
+                // Upsert: increment if exists, create if not
+                let pattern = match self
+                    .db
+                    .get_behavioral_pattern_by_key(pid, pattern_type, &pattern_key)
+                {
+                    Ok(Some(existing)) => BehavioralTracker::increment_pattern(&existing),
+                    _ => BehavioralTracker::create_pattern(pid, pattern_type, &pattern_key),
+                };
+                let _ = self.db.store_behavioral_pattern(&pattern);
+            }
+        }
+    }
+
+    /// Evaluate content for auto-capture worthiness.
+    ///
+    /// Python source: AutoCapture.evaluate() in hooks/auto_capture.py
+    ///
+    /// Returns (should_capture, category, confidence).
+    pub fn evaluate_content(content: &str) -> (bool, &'static str, f64) {
+        let trimmed = content.trim();
+        if trimmed.len() < 20 {
+            return (false, "none", 0.0);
+        }
+
+        let lower = trimmed.to_lowercase();
+
+        // Check for filler
+        let filler = ["ok", "sure", "thanks", "hello", "hi ", "hey ", "yes", "no",
+                       "got it", "alright", "fine", "cool", "nice"];
+        if filler.iter().any(|f| lower.starts_with(f) && lower.len() < 30) {
+            return (false, "none", 0.0);
+        }
+
+        let decision_markers = ["decided", "chose", "going with", "will use",
+                                 "switched to", "migrated to", "settled on", "picked"];
+        if decision_markers.iter().any(|m| lower.contains(m)) {
+            return (true, "decision", 0.85);
+        }
+
+        let bug_markers = ["bug", "fix", "error", "crash", "issue", "broken",
+                           "failed", "regression", "workaround"];
+        if bug_markers.iter().any(|m| lower.contains(m)) {
+            return (true, "bug", 0.8);
+        }
+
+        let pref_markers = ["prefer", "like using", "better than", "always use",
+                            "my favorite", "recommend", "go-to"];
+        if pref_markers.iter().any(|m| lower.contains(m)) {
+            return (true, "preference", 0.75);
+        }
+
+        let pattern_markers = ["pattern", "convention", "standard", "rule",
+                               "guideline", "best practice", "approach"];
+        if pattern_markers.iter().any(|m| lower.contains(m)) {
+            return (true, "pattern", 0.7);
+        }
+
+        // Default: capture as observation with moderate confidence
+        (true, "observation", 0.5)
+    }
+
+    /// Compute embedding for a single text. Returns None if embedder unavailable.
+    pub fn embed_one(
+        &self,
+        text: &str,
+        rt: &tokio::runtime::Handle,
+    ) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        if !self.embedder.is_available() {
+            return None;
+        }
+        let texts = vec![text.to_string()];
+        match rt.block_on(self.embedder.embed(&texts)) {
+            Ok(mut vecs) if !vecs.is_empty() && !vecs[0].is_empty() => {
+                let emb = vecs.remove(0);
+                let fisher = EmbeddingService::compute_fisher_params(&emb);
+                Some((emb, fisher.mean, fisher.variance))
+            }
+            _ => None,
+        }
+    }
+}

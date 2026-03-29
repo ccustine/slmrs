@@ -1,13 +1,10 @@
-//! MCP Resources
+//! MCP resources - read-only data endpoints (stub).
 //!
-//! Resources are read-only data endpoints that MCP clients can access.
-//! These will be wired up when rmcp supports resource registration
-//! (currently tools-only in the #[tool_router] pattern).
+//! Python source: mcp/resources.py
 //!
-//! Planned resources:
-//!   slm://context - Active session context
-//!   slm://recent  - Recent memories
-//!   slm://stats   - System statistics
+//! Python defines resources via FastMCP's @resource decorator for exposing
+//! read-only data (profiles, status, etc.) as MCP resources.
+//! Not yet supported by rmcp's #[tool_router] macro; planned for future.
 
 // Resource implementations are not yet supported by rmcp's #[tool_router]
 // macro pattern. They will be added when rmcp exposes a resource registration

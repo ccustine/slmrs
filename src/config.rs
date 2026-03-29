@@ -1,7 +1,27 @@
-//! SuperLocalMemory V3 - Configuration
-//!
 //! Unified configuration with Mode A/B/C capability matrix.
-//! Every config has a consumer - zero dead options.
+//!
+//! Python source: core/config.py + core/modes.py
+//!
+//! Structs:
+//!   EmbeddingConfig     -> class EmbeddingConfig (core/config.py)
+//!   LLMConfig           -> class LLMConfig (core/config.py)
+//!   ChannelWeights      -> class ChannelWeights (core/config.py)
+//!   EncodingConfig      -> class EncodingConfig (core/config.py)
+//!   RetrievalConfig     -> class RetrievalConfig (core/config.py)
+//!   MathConfig          -> class MathConfig (core/config.py)
+//!   SLMConfig           -> class SLMConfig (core/config.py) - master config
+//!   ModeCapabilities    -> class ModeCapabilities (core/modes.py) - frozen dataclass
+//!
+//! Functions:
+//!   SLMConfig::load()         -> SLMConfig.load() (core/config.py)
+//!   SLMConfig::save()         -> SLMConfig.save() (core/config.py)
+//!   SLMConfig::for_mode()     -> SLMConfig.for_mode() (core/config.py)
+//!   SLMConfig::provider_presets() -> SLMConfig.provider_presets() (core/config.py)
+//!   get_capabilities()        -> get_capabilities() (core/modes.py)
+//!   validate_mode_config()    -> validate_mode_config() (core/modes.py)
+//!
+//! Statics MODE_A, MODE_B, MODE_C -> module-level MODE_A/B/C in core/modes.py.
+//! Default base dir: ~/.slmrs (Python uses ~/.superlocalmemory).
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,6 +79,7 @@ fn default_embedding_dimension() -> usize {
     768
 }
 
+/// SYNC: must match default in Python core/config.py SLMConfig.for_mode() Mode B branch
 fn default_ollama_model() -> String {
     "nomic-embed-text".into()
 }
@@ -476,6 +497,10 @@ pub struct SLMConfig {
     pub retrieval: RetrievalConfig,
     #[serde(default)]
     pub math: MathConfig,
+    #[serde(default)]
+    pub cold_after_days: Option<u32>,
+    #[serde(default)]
+    pub archive_after_days: Option<u32>,
 }
 
 fn default_active_profile() -> String {
@@ -650,6 +675,8 @@ impl SLMConfig {
                     sheaf_contradiction_threshold: 0.45, // 768d threshold
                     ..MathConfig::default()
                 },
+                cold_after_days: None,
+                archive_after_days: None,
             },
             Mode::B => Self {
                 mode,
@@ -669,7 +696,7 @@ impl SLMConfig {
                         opts.llm_provider
                     },
                     model: if opts.llm_model.is_empty() {
-                        "phi3:mini".into()
+                        "llama3.2".into()
                     } else {
                         opts.llm_model
                     },
@@ -688,6 +715,8 @@ impl SLMConfig {
                     ..RetrievalConfig::default()
                 },
                 math: MathConfig::default(),
+                cold_after_days: None,
+                archive_after_days: None,
             },
             Mode::C => Self {
                 mode,
@@ -734,6 +763,8 @@ impl SLMConfig {
                     sheaf_contradiction_threshold: 0.65, // Higher for 3072d embeddings
                     ..MathConfig::default()
                 },
+                cold_after_days: None,
+                archive_after_days: None,
             },
         }
     }

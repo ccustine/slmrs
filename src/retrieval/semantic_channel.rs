@@ -1,10 +1,21 @@
-//! Semantic Retrieval Channel
+//! Fisher-aware semantic search channel.
 //!
-//! Fisher-aware semantic search: uses Fisher-Rao geodesic distance when
-//! variance data is available, falls back to cosine similarity otherwise.
+//! Python source: retrieval/semantic_channel.py
 //!
-//! Graduated ramp: weight = min(1.2, access_count / 10 * 1.2)
-//! Final sim = fisher_weight * fisher_sim + (1 - fisher_weight) * cosine_sim
+//! SemanticChannel struct -> class SemanticChannel (retrieval/semantic_channel.py)
+//!
+//! search() -> search() - rank facts by embedding similarity
+//!
+//! Scoring modes (fisher_mode config):
+//!   "cosine_only": pure cosine similarity (fallback)
+//!   "fisher_only": Fisher-Rao geodesic distance on diagonal Gaussians
+//!   "blend" (default): weighted mix of cosine and Fisher-Rao
+//!
+//! Python's SemanticChannel uses ANN index for fast top-k; this Rust version
+//! does brute-force scan (suitable for <100k facts, ANN integration deferred).
+//!
+//! Uses Fisher-Rao distance + cosine similarity blending.
+//! Falls back to cosine when no Fisher variance data is available.
 
 use crate::math::fisher::FisherRaoMetric;
 use crate::models::AtomicFact;

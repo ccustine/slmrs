@@ -1,8 +1,18 @@
-//! EU AI Act Compliance Verification
+//! EU AI Act compliance verification.
 //!
-//! Verifies that each operating mode meets EU AI Act requirements.
-//! Mode A and B: FULL compliance (zero cloud, local only).
-//! Mode C: NOT compliant (cloud LLM processing).
+//! Python source: compliance/eu_ai_act.py
+//!
+//! EUAIActChecker struct -> class EUAIActChecker (compliance/eu_ai_act.py)
+//!
+//! check_compliance() -> check_compliance() - verify mode compliance
+//!
+//! Compliance by mode:
+//!   Mode A: FULL (zero cloud, all data local)
+//!   Mode B: FULL (local Ollama LLM, no cloud data)
+//!   Mode C: NOT compliant (cloud LLM, data leaves device)
+//!
+//! Checks: provenance tracking (Art. 10), human oversight, data governance,
+//! risk assessment, transparency.
 
 use crate::config::get_capabilities;
 use crate::models::Mode;

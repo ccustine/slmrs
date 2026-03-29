@@ -1,9 +1,14 @@
-//! Bridge Discovery + Spreading Activation
+//! Bridge discovery - connects disconnected retrieval results via intermediate facts.
 //!
-//! Connects disconnected retrieval results via intermediate facts.
-//! 4-hop BFS with typed edge weights and decay.
+//! Python source: retrieval/bridge_discovery.py
 //!
-//! Typed mu: entity=1.2, causal=1.3, semantic=0.8, temporal=0.9, supersedes=0.0
+//! BridgeDiscovery struct -> bridge discovery logic in retrieval/bridge_discovery.py
+//!
+//! discover() -> discover() - find bridging facts between seed results
+//!
+//! Looks at consecutive seed pairs, checks entity overlap, and discovers
+//! intermediate facts that connect otherwise-disconnected results.
+//! Uses spreading activation with typed mu values for edge-type weighting.
 
 use std::collections::{HashMap, HashSet};
 

@@ -1,7 +1,25 @@
-//! Unified LLM backbone - single interface for all providers.
+//! Unified LLM backbone - single interface for multiple providers.
 //!
-//! Supports OpenAI, Anthropic, Azure OpenAI, OpenRouter, and Ollama via raw HTTP.
-//! Falls back gracefully when no API key is configured - Mode A still works.
+//! Python source: llm/backbone.py
+//!
+//! LlmBackbone struct -> class LLMBackbone (llm/backbone.py)
+//!
+//! Key methods:
+//!   new()      -> __init__() - configure provider, model, auth
+//!   complete() -> generate() - send prompt, get response
+//!
+//! Supported providers (same as Python):
+//!   openai, anthropic, azure, ollama, openrouter
+//!
+//! ChatMessage struct -> used inline in Python's generate()
+//!   system(), user(), assistant() constructors for message roles
+//!
+//! Python uses httpx for HTTP; Rust uses reqwest.
+//! Python has retry logic (_MAX_RETRIES=3, exponential backoff) and
+//! hard socket-level timeout for SSL hangs.
+//!
+//! Response type: Python has LLMResponse(text, model, tokens_used, latency_ms).
+//! Rust returns Result<String> for now.
 
 use std::env;
 use std::time::Duration;
@@ -203,18 +221,75 @@ impl LlmBackbone {
     }
 
     /// Convenience method: send a single prompt with optional system message.
+    ///
+    /// Temperature defaults to the config value if None.
     pub async fn generate(
         &self,
         prompt: &str,
         system: &str,
+        temperature: Option<f64>,
         max_tokens: Option<usize>,
     ) -> Result<String> {
+        if !self.is_available() {
+            return Err(anyhow!(
+                "No API key for provider '{}'. Set the appropriate env var or pass api_key.",
+                self.provider
+            ));
+        }
+
         let mut messages = Vec::new();
         if !system.is_empty() {
             messages.push(ChatMessage::system(system));
         }
         messages.push(ChatMessage::user(prompt));
-        self.chat_completion(&messages, max_tokens).await
+
+        let temp = temperature.unwrap_or(self.default_temperature);
+        let tokens = max_tokens.unwrap_or(self.default_max_tokens);
+        let (url, headers, body) = self.build_request(&messages, tokens, temp)?;
+
+        for attempt in 0..MAX_RETRIES {
+            let request = self.client
+                .post(&url)
+                .timeout(Duration::from_secs_f64(self.timeout_seconds));
+
+            let mut req_builder = request;
+            for (key, value) in &headers {
+                req_builder = req_builder.header(key.as_str(), value.as_str());
+            }
+
+            match req_builder.json(&body).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let data: serde_json::Value = resp.json().await?;
+                        return Ok(self.extract_text(&data));
+                    }
+                    if status.as_u16() == 400 {
+                        return Ok(String::new());
+                    }
+                    let body_text = resp.text().await.unwrap_or_default();
+                    if status.is_server_error() || status.as_u16() == 429 {
+                        warn!("Generate retry {}/{}: HTTP {}", attempt + 1, MAX_RETRIES, status.as_u16());
+                    } else {
+                        return Err(anyhow!("HTTP {}: {}", status.as_u16(), body_text));
+                    }
+                }
+                Err(e) => {
+                    if e.is_timeout() || e.is_connect() {
+                        warn!("Generate retry {}/{}: {}", attempt + 1, MAX_RETRIES, e);
+                    } else {
+                        return Err(anyhow!("Request failed: {}", e));
+                    }
+                }
+            }
+
+            if attempt < MAX_RETRIES - 1 {
+                let delay = RETRY_BASE_DELAY_SECS * 2u64.pow(attempt);
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+        }
+
+        Ok(String::new())
     }
 
     // -- Request building ---------------------------------------------------

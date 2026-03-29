@@ -1,7 +1,19 @@
 //! Emotional tagging - VADER-based sentiment analysis.
 //!
-//! Extracts emotional valence and arousal from text.
-//! Emotionally charged memories are stored more strongly (amygdala tagging).
+//! Python source: encoding/emotional.py
+//!
+//! Functions:
+//!   tag_emotion()              -> tag_emotion() - VADER compound/pos/neg scoring
+//!   keyword_fallback()         -> keyword_fallback() - lightweight word-set scoring
+//!   is_emotionally_significant() -> is_emotionally_significant() - arousal threshold
+//!   emotional_importance_boost() -> emotional_importance_boost() - 0.0-0.3 boost
+//!
+//! EmotionalTag struct -> EmotionalTag namedtuple in encoding/emotional.py
+//!   valence: -1.0 (negative) to +1.0 (positive) - VADER compound score
+//!   arousal: 0.0 (calm) to 1.0 (intense) - derived from |compound| + max(pos, neg)
+//!
+//! Emotionally charged memories are stored more strongly (amygdala tagging pattern).
+//! Uses vader_sentiment crate (Rust port of Python's vaderSentiment).
 
 use once_cell::sync::Lazy;
 use std::collections::HashSet;

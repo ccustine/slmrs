@@ -1,11 +1,20 @@
-//! Adaptive Learning (3-Phase)
+//! Adaptive learning - 3-phase retrieval weight optimization.
 //!
-//! Learns optimal retrieval weights from user feedback.
-//! Profile-scoped: each profile learns independently.
+//! Python source: learning/adaptive.py
 //!
-//! Phase 1 (0-50 signals): Baseline - no reranking, collect feedback
-//! Phase 2 (50-200 signals): Heuristic boosts (recency, access count, trust)
-//! Phase 3 (200+ signals): Stub for ML-based reranking (LightGBM deferred)
+//! AdaptiveLearner (partial) -> class AdaptiveLearner (learning/adaptive.py)
+//!
+//! 3 phases (matching Python):
+//!   Phase 1 (<50 signals):  Baseline - collect feedback, use default weights
+//!   Phase 2 (50-199):       Heuristic - boost by recency, access count, trust
+//!   Phase 3 (200+):         Learned - LightGBM ML-based reranking (Python only)
+//!
+//! Functions:
+//!   default_weights()         -> default_weights() - initial channel weights
+//!   LearningPhase::from_signal_count() -> phase classification logic
+//!
+//! Phase 3 ML training (LightGBM) is Python-only and not ported.
+//! Constants: PHASE2_THRESHOLD=50, PHASE3_THRESHOLD=200 match Python.
 
 use std::collections::HashMap;
 

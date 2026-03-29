@@ -1,14 +1,28 @@
-//! Clap CLI definition for slmrs.
+//! Clap CLI definition - all subcommands and global flags.
 //!
-//! All subcommands and global flags are defined here.
+//! Python source: cli/main.py
+//!
+//! SlmCli struct -> argparse.ArgumentParser in cli/main.py
+//! Command enum  -> subparsers in cli/main.py
+//!
+//! Subcommands match Python's CLI:
+//!   remember, recall, search, status, mode, profile, health, version,
+//!   export, compact, list, delete, trace, mcp, warmup, connect, doctor,
+//!   forget, update, observe, session-context
+//!
+//! Python also has: setup, audit, dashboard
+//! which are not yet ported.
 
 use clap::{Parser, Subcommand};
+use std::sync::LazyLock;
+
+static VERSION: LazyLock<String> = LazyLock::new(crate::build_version);
 
 #[derive(Debug, Parser)]
 #[command(
     name = "slm",
     about = "SuperLocalMemory V3 - AI agent memory with mathematical foundations",
-    version,
+    version = VERSION.as_str(),
     after_help = HELP_EPILOG,
 )]
 pub struct SlmCli {
@@ -126,6 +140,56 @@ pub enum Command {
         /// Search query
         query: String,
     },
+
+    /// Download ONNX models for local embedding and reranking
+    Warmup,
+
+    /// Auto-configure IDE integrations for MCP
+    Connect {
+        /// Specific IDE to configure (omit for all)
+        ide: Option<String>,
+        /// List available IDEs and their status
+        #[arg(long)]
+        list: bool,
+    },
+
+    /// Pre-flight health checks
+    Doctor,
+
+    /// Rebuild FTS5 search indexes (fixes Python sqlite compatibility)
+    RebuildFts,
+
+    /// Delete memories matching a query
+    Forget {
+        /// Search query to match
+        query: String,
+        /// Skip confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Edit the content of a memory by ID
+    Update {
+        /// Fact ID to update
+        fact_id: String,
+        /// New content
+        content: String,
+    },
+
+    /// Auto-capture content for memory
+    Observe {
+        /// Content to observe (reads stdin if omitted)
+        content: Option<String>,
+    },
+
+    /// Create a backup of the memory database
+    Backup,
+
+    /// Print session context for hook scripts
+    SessionContext {
+        /// Optional query (default: recent context)
+        query: Option<String>,
+    },
 }
 
 const HELP_EPILOG: &str = "\
@@ -140,6 +204,8 @@ operating modes:
           retrieval quality, agentic multi-hop.
 
 quick start:
+  slm warmup                  Download ONNX embedding model (~137MB)
+  slm doctor                  Verify everything is configured correctly
   slm remember \"some fact\"    Store a memory
   slm recall \"search query\"   Semantic search across memories
   slm list -n 20              Show 20 most recent memories
@@ -148,7 +214,16 @@ quick start:
 examples:
   slm remember \"Project X uses PostgreSQL 16\" --tags \"project-x,db\"
   slm recall \"which database does project X use\"
-  slm mode set a              Switch to zero-LLM mode
-  slm health                  Check math layer status
+  slm trace \"query\"           Per-channel score breakdown
+  slm forget \"old topic\" -y   Delete matching memories
+  slm update <fact_id> \"new content\"
+  slm observe \"decision: use Postgres for the backend\"
+  slm session-context          Print context for hook scripts
+  slm connect --list           Show IDE integration status
+  slm connect cursor           Configure Cursor for MCP
+  slm mode set a               Switch to zero-LLM mode
+  slm profile list             List memory profiles
+  slm profile rename old new   Rename a profile
+  slm export                   GDPR Article 15 data export
   slm recall \"query\" --json   Agent-native JSON output
 ";

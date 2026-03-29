@@ -1,7 +1,16 @@
 //! Entropy gate - filters low-information content before encoding.
 //!
+//! Python source: encoding/entropy_gate.py
+//!
+//! EntropyGate struct -> class EntropyGate (encoding/entropy_gate.py)
+//!
+//! Key methods:
+//!   should_pass()  -> should_pass() - returns true if content has enough information
+//!   char_entropy() -> _char_entropy() - Shannon entropy in bits per character
+//!
 //! Rejects very short, formulaic, or low-entropy content.
 //! Mode A: character-level entropy + pattern matching (no embeddings).
+//! Python also has embedding-based similarity dedup for Mode B/C (TODO).
 
 use std::collections::HashMap;
 
@@ -9,6 +18,7 @@ use std::collections::HashMap;
 const MIN_CONTENT_LENGTH: usize = 10;
 
 /// Words/phrases that indicate low-information content.
+/// SYNC: must match low-info patterns in Python encoding/entropy_gate.py
 const LOW_INFO_PATTERNS: &[&str] = &[
     "ok", "okay", "yes", "no", "yeah", "sure", "thanks",
     "thank you", "got it", "right", "hmm", "hm", "ah",

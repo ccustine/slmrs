@@ -1,15 +1,29 @@
-//! Memory Lifecycle Management
+//! Memory lifecycle management - state machine for memory aging.
 //!
-//! Implements Active -> Warm -> Cold -> Archived state machine.
-//! Coupled with Langevin dynamics: positions naturally create lifecycle states.
+//! Python source: compliance/lifecycle.py
 //!
-//! Two complementary strategies:
-//! 1. Time-based: days since last access -> state transition
-//! 2. Langevin-based: position on Poincare ball -> lifecycle weight -> state
+//! LifecycleManager struct -> lifecycle management in compliance/lifecycle.py
+//!
+//! State machine: ACTIVE -> WARM -> COLD -> ARCHIVED
+//!
+//! Key methods:
+//!   time_based_state()     -> time_based_state() - classify by age + access
+//!   compute_transitions()  -> compute_transitions() - batch state updates
+//!   find_archived()        -> find facts in ARCHIVED state
+//!
+//! Thresholds match Python:
+//!   ACTIVE: < 30 days or access_count >= 3
+//!   WARM:   30-90 days
+//!   COLD:   90-180 days
+//!   ARCHIVED: > 180 days
+//!
+//! Integrates with Langevin dynamics (math/langevin.rs) for position-based
+//! lifecycle classification.
 
 use crate::models::{AtomicFact, MemoryLifecycle};
 
 /// Lifecycle transition thresholds (days since creation/last access).
+/// SYNC: lifecycle thresholds must match Python compliance/lifecycle.py
 pub const ACTIVE_MAX_DAYS: f64 = 7.0;
 pub const WARM_MAX_DAYS: f64 = 30.0;
 pub const COLD_MAX_DAYS: f64 = 90.0;

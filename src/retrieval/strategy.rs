@@ -1,7 +1,13 @@
-//! Query-Adaptive Strategy Classifier
+//! Query-adaptive strategy classifier.
 //!
-//! Classifies query type (temporal, multi-hop, aggregation, opinion, entity,
-//! factual, general) and returns per-type adaptive channel weights.
+//! Python source: retrieval/strategy.py
+//!
+//! QueryStrategyClassifier -> class QueryStrategyClassifier (retrieval/strategy.py)
+//!
+//! classify() -> classify() - determines query type and adjusts channel weights
+//!
+//! Query types: general, temporal, multi_hop, aggregation
+//! Each type has preset weight adjustments for the 4 retrieval channels.
 
 use std::collections::{HashMap, HashSet};
 use regex::Regex;
