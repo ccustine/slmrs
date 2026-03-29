@@ -191,6 +191,15 @@ pub enum Command {
         query: Option<String>,
     },
 
+    /// Start the web dashboard
+    ///
+    /// Python source: server/api.py
+    Dashboard {
+        /// Port to listen on
+        #[arg(long, default_value = "8765")]
+        port: u16,
+    },
+
     /// Manage Claude Code hooks for invisible memory injection
     ///
     /// Python source: hooks/claude_code_hooks.py -> install_hooks, remove_hooks, check_status

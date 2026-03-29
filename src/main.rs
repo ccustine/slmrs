@@ -94,6 +94,8 @@ fn main() {
 
         Command::Hooks { ref action, ref config_dir } => commands::cmd_hooks(&ctx, action, config_dir.as_deref()),
 
+        Command::Dashboard { port } => commands::cmd_dashboard(&ctx, port),
+
         Command::Mcp => unreachable!(), // handled above
     };
 

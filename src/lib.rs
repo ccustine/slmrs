@@ -87,6 +87,7 @@ pub mod learning;
 pub mod compliance;
 pub mod llm;
 pub mod engine;
+pub mod server;
 pub mod mcp;
 pub mod cli;
 

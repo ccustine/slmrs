@@ -17,6 +17,7 @@
 //! added as the port progresses.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use anyhow::Result;
 use tracing::info;
 
@@ -28,6 +29,7 @@ use crate::llm::LlmBackbone;
 use crate::models::*;
 use crate::retrieval;
 use crate::retrieval::agentic::{AgenticRetriever, RetrievalRound};
+use crate::server::event_bus::{Event, EventBus};
 use crate::storage::database::DatabaseManager;
 
 // ---------------------------------------------------------------------------
@@ -68,6 +70,7 @@ pub struct MemoryEngine {
     pub profile_id: String,
     pub embedder: EmbeddingService,
     pub llm: Option<LlmBackbone>,
+    event_bus: Option<Arc<EventBus>>,
 }
 
 impl MemoryEngine {
@@ -109,7 +112,13 @@ impl MemoryEngine {
             profile_id,
             embedder,
             llm,
+            event_bus: None,
         })
+    }
+
+    /// Attach an event bus for emitting memory lifecycle events.
+    pub fn set_event_bus(&mut self, bus: Arc<EventBus>) {
+        self.event_bus = Some(bus);
     }
 
     /// Store content to memory. Extracts facts, computes embeddings, persists.
@@ -222,6 +231,21 @@ impl MemoryEngine {
             "rule".into()
         };
 
+        // Emit memory.stored event
+        if let Some(bus) = &self.event_bus {
+            bus.emit(Event {
+                event_id: new_id(),
+                event_type: "memory.stored".into(),
+                payload: serde_json::json!({
+                    "fact_ids": fact_ids,
+                    "memory_id": memory_id,
+                    "extraction_mode": extraction_mode,
+                }),
+                source_agent: agent_id.to_string(),
+                timestamp: now_iso(),
+            });
+        }
+
         Ok(StoreResult {
             fact_ids,
             has_embedding,
@@ -325,6 +349,23 @@ impl MemoryEngine {
                 })
                 .collect();
 
+            let result_count = results.len();
+
+            // Emit memory.recalled event
+            if let Some(bus) = &self.event_bus {
+                bus.emit(Event {
+                    event_id: new_id(),
+                    event_type: "memory.recalled".into(),
+                    payload: serde_json::json!({
+                        "query": query,
+                        "result_count": result_count,
+                        "retrieval_mode": "agentic",
+                    }),
+                    source_agent: "engine".into(),
+                    timestamp: now_iso(),
+                });
+            }
+
             Ok(RecallResult {
                 response: RecallResponse {
                     query: query.to_string(),
@@ -357,6 +398,21 @@ impl MemoryEngine {
                 let _ = self.db.increment_access_count(&r.fact.fact_id);
             }
             self.record_implicit_feedback(query, &response.results);
+
+            // Emit memory.recalled event
+            if let Some(bus) = &self.event_bus {
+                bus.emit(Event {
+                    event_id: new_id(),
+                    event_type: "memory.recalled".into(),
+                    payload: serde_json::json!({
+                        "query": query,
+                        "result_count": response.results.len(),
+                        "retrieval_mode": "standard",
+                    }),
+                    source_agent: "engine".into(),
+                    timestamp: now_iso(),
+                });
+            }
 
             Ok(RecallResult {
                 response,

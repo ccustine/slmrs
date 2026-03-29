@@ -427,6 +427,21 @@ pub fn create_all_tables(conn: &Connection) -> anyhow::Result<()> {
         );",
     )?;
 
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS events (
+            event_id     TEXT PRIMARY KEY,
+            event_type   TEXT NOT NULL,
+            payload      TEXT NOT NULL DEFAULT '{}',
+            source_agent TEXT NOT NULL DEFAULT '',
+            timestamp    TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_events_type
+            ON events (event_type);
+        CREATE INDEX IF NOT EXISTS idx_events_timestamp
+            ON events (timestamp DESC);",
+    )?;
+
     // FTS5 virtual table + sync triggers
     conn.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS atomic_facts_fts

@@ -859,6 +859,73 @@ impl DatabaseManager {
         Ok(count)
     }
 
+    // ------------------------------------------------------------------
+    // Events (event bus persistence)
+    // ------------------------------------------------------------------
+
+    /// Persist an event to the events table.
+    pub fn store_event(&self, event: &crate::server::event_bus::Event) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO events
+               (event_id, event_type, payload, source_agent, timestamp)
+               VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                event.event_id,
+                event.event_type,
+                serde_json::to_string(&event.payload)?,
+                event.source_agent,
+                event.timestamp,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Query persisted events, newest first. Optionally filter by event_type.
+    pub fn get_events(
+        &self,
+        limit: i64,
+        event_type: Option<&str>,
+    ) -> Result<Vec<crate::server::event_bus::Event>> {
+        if let Some(et) = event_type {
+            let mut stmt = self.conn.prepare(
+                "SELECT * FROM events WHERE event_type = ?1
+                 ORDER BY timestamp DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![et, limit], |row| {
+                let payload_str: String = row.get("payload")?;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&payload_str).unwrap_or_default();
+                Ok(crate::server::event_bus::Event {
+                    event_id: row.get("event_id")?,
+                    event_type: row.get("event_type")?,
+                    payload,
+                    source_agent: row.get("source_agent")?,
+                    timestamp: row.get("timestamp")?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT * FROM events ORDER BY timestamp DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit], |row| {
+                let payload_str: String = row.get("payload")?;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&payload_str).unwrap_or_default();
+                Ok(crate::server::event_bus::Event {
+                    event_id: row.get("event_id")?,
+                    event_type: row.get("event_type")?,
+                    payload,
+                    source_agent: row.get("source_agent")?,
+                    timestamp: row.get("timestamp")?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        }
+    }
+
     pub fn db_size_mb(&self) -> Result<f64> {
         let page_count: i64 = self.conn.pragma_query_value(
             None, "page_count", |row| row.get(0),

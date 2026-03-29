@@ -1652,6 +1652,21 @@ fn hooks_status(ctx: &CmdCtx, settings_path: &std::path::Path, binary: &str) -> 
 }
 
 // ---------------------------------------------------------------------------
+// dashboard
+// ---------------------------------------------------------------------------
+
+/// Start the web dashboard server.
+///
+/// Python source: server/api.py (main entry point for the web server)
+///
+/// Blocks until the server is terminated. Creates its own tokio runtime
+/// since the CLI is synchronous.
+pub fn cmd_dashboard(_ctx: &CmdCtx, port: u16) -> Result<()> {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(crate::server::start_server(port))
+}
+
+// ---------------------------------------------------------------------------
 // connect
 // ---------------------------------------------------------------------------
 
