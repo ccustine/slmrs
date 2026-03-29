@@ -35,8 +35,9 @@ fn main() {
     println!("cargo:rustc-env=SLMRS_GIT_INFO={}", git_info);
     println!("cargo:rustc-env=SLMRS_BUILD_TIME={}", timestamp);
 
+    // Rebuild when dashboard frontend assets change (rust-embed picks up new files)
+    println!("cargo:rerun-if-changed=dashboard/build");
+
     // Force rebuild every time so the timestamp is always current.
-    // Writing a unique value to a file that lib.rs includes via env!()
-    // ensures Cargo detects the env var changed and recompiles.
     println!("cargo:rerun-if-changed=FORCE_REBUILD");
 }

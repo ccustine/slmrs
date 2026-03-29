@@ -33,7 +33,7 @@ pub async fn get_graph(
 ) -> Json<Value> {
     let engine = state.engine.lock().await;
     let profile_id = &engine.profile_id;
-    let limit = params.limit.unwrap_or(100);
+    let limit = params.limit.unwrap_or(100).min(1000);
 
     let facts = match engine.db.get_facts_by_profile(profile_id, limit as i64) {
         Ok(f) => f,

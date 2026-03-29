@@ -50,13 +50,15 @@ use std::sync::Arc;
 
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::Router;
 use rust_embed::Embed;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::info;
 
 use crate::config::SLMConfig;
@@ -156,9 +158,17 @@ pub async fn start_server(port: u16) -> anyhow::Result<()> {
         .route("/api/lifecycle/compact", post(routes::lifecycle::lifecycle_compact))
         // SPA fallback - serve index.html for all non-API, non-asset paths
         .fallback(get(handler_spa_fallback))
-        // Middleware
+        // Middleware (applied bottom-to-top)
         .layer(cors)
         .layer(CompressionLayer::new())
+        .layer(RequestBodyLimitLayer::new(256 * 1024)) // 256KB max body
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY")))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("x-xss-protection"),
+            HeaderValue::from_static("1; mode=block")))
         .with_state(state);
 
     let addr = format!("127.0.0.1:{}", port);

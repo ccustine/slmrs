@@ -47,7 +47,7 @@ pub async fn compliance_audit(
 ) -> Json<Value> {
     let engine = state.engine.lock().await;
     let profile_id = &engine.profile_id;
-    let limit = params.limit.unwrap_or(50);
+    let limit = params.limit.unwrap_or(50).min(1000);
 
     let entries = match engine.db.get_audit_entries(profile_id, limit) {
         Ok(e) => e,

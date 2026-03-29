@@ -42,7 +42,7 @@ pub async fn list_memories(
     Query(params): Query<ListParams>,
 ) -> Json<Value> {
     let engine = state.engine.lock().await;
-    let limit = params.limit.unwrap_or(50);
+    let limit = params.limit.unwrap_or(50).min(1000);
     let offset = params.offset.unwrap_or(0);
 
     let facts = match engine.db.get_facts_by_profile(&engine.profile_id, limit + offset) {
@@ -134,7 +134,7 @@ pub async fn search_memories(
     Json(body): Json<SearchBody>,
 ) -> Json<Value> {
     let query = body.query.clone();
-    let limit = body.limit.unwrap_or(10);
+    let limit = body.limit.unwrap_or(10).min(100);
     let engine_arc = state.engine.clone();
 
     // Use block_in_place since the engine's async methods internally

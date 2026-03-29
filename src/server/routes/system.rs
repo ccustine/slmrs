@@ -114,7 +114,7 @@ pub async fn get_events(
     Query(params): Query<EventParams>,
 ) -> Json<Value> {
     let engine = state.engine.lock().await;
-    let limit = params.limit.unwrap_or(50);
+    let limit = params.limit.unwrap_or(50).min(1000);
 
     let events = match engine
         .db
