@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod sidebar;
+pub mod status_bar;
 pub mod theme;
 pub mod views;
 pub mod widgets;

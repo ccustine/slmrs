@@ -10,6 +10,7 @@ use ratatui::Frame;
 use std::time::Duration;
 
 use super::sidebar::Sidebar;
+use super::status_bar;
 use super::theme;
 use crate::config::SLMConfig;
 use crate::daemon::client::DaemonConnection;
@@ -156,17 +157,13 @@ impl App {
         frame.render_widget(main_block, main);
 
         // Status bar
-        let daemon_status = if self.daemon_conn.is_some() {
-            "* daemon"
-        } else {
-            "o daemon"
-        };
-        let status = format!(
-            " Mode: {} | Profile: {} | {} ",
-            self.engine.config.mode, self.engine.profile_id, daemon_status,
-        );
-        let status_bar =
-            Paragraph::new(status).style(Style::new().fg(theme::MUTED).bg(theme::SURFACE));
-        frame.render_widget(status_bar, footer);
+        let fact_count = self.engine.db.get_fact_count(&self.engine.profile_id).unwrap_or(0);
+        status_bar::render(frame, footer, &status_bar::StatusBarData {
+            mode: self.engine.config.mode.clone(),
+            profile: self.engine.profile_id.clone(),
+            fact_count,
+            daemon_connected: self.daemon_conn.is_some(),
+            pending_events: 0,
+        });
     }
 }
