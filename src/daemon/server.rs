@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use tracing::info;
+use tracing_subscriber;
 
 use super::client::{pid_path, socket_path};
 use super::socket::DaemonState;
@@ -13,6 +14,15 @@ use crate::server::event_bus::EventBus;
 
 /// Start the daemon. This function blocks forever.
 pub async fn run_daemon(web_port: u16) -> Result<()> {
+    // Initialize tracing for daemon logging
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive(tracing::Level::INFO.into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
     info!("Starting slmrs daemon (pid {})", std::process::id());
 
     // Write PID file
@@ -59,10 +69,34 @@ pub async fn run_daemon(web_port: u16) -> Result<()> {
     info!("Daemon ready - socket: {}, web: http://localhost:{}",
           socket_path().display(), web_port);
 
-    // Wait for either task to complete (shouldn't happen normally)
-    tokio::select! {
-        _ = socket_handle => { info!("Socket listener exited"); }
-        _ = web_handle => { info!("Web server exited"); }
+    // Web server failure is non-fatal (port may be in use).
+    // Socket listener is the essential service.
+    //
+    // We use a simple loop: if the web server exits first (e.g. port conflict),
+    // we log and continue waiting on the socket listener.
+    tokio::pin!(socket_handle);
+    tokio::pin!(web_handle);
+
+    loop {
+        tokio::select! {
+            result = &mut socket_handle => {
+                info!("Socket listener exited");
+                if let Err(e) = result {
+                    tracing::error!("Socket listener panicked: {:#}", e);
+                }
+                break; // Socket is essential, exit daemon
+            }
+            result = &mut web_handle => {
+                if let Err(e) = result {
+                    tracing::error!("Web server panicked: {:#}", e);
+                }
+                tracing::warn!("Web server exited, daemon continuing with socket listener only");
+                // Keep looping - socket_handle is still running
+                // But web_handle is done, so future selects only wait on socket
+                socket_handle.await.ok();
+                break;
+            }
+        }
     }
 
     // Cleanup
