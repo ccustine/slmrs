@@ -12,8 +12,25 @@ use slmrs::cli::commands::{self, CmdCtx};
 fn main() {
     let cli = SlmCli::parse();
 
+    // No subcommand: launch TUI if interactive, print help otherwise
+    if cli.command.is_none() {
+        if atty::is(atty::Stream::Stdout) {
+            let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+            if let Err(e) = rt.block_on(slmrs::tui::run()) {
+                eprintln!("TUI error: {:#}", e);
+                process::exit(1);
+            }
+        } else {
+            use clap::CommandFactory;
+            SlmCli::command().print_help().unwrap();
+        }
+        return;
+    }
+
+    let command = cli.command.unwrap();
+
     // MCP subcommand - try shim mode first if daemon is running
-    if matches!(cli.command, Command::Mcp) {
+    if matches!(command, Command::Mcp) {
         let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
         if let Err(e) = rt.block_on(async {
             if slmrs::daemon::client::is_daemon_running().await {
@@ -29,7 +46,7 @@ fn main() {
     }
 
     // Daemon subcommand - async runtime needed for 'start'
-    if let Command::Daemon { ref action, port } = cli.command {
+    if let Command::Daemon { ref action, port } = command {
         match action.as_str() {
             "start" => {
                 let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
@@ -103,7 +120,7 @@ fn main() {
     };
     ctx.json = cli.json;
 
-    let result = match cli.command {
+    let result = match command {
         Command::Remember {
             ref content,
             ref tags,

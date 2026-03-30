@@ -35,7 +35,7 @@ pub struct SlmCli {
     pub profile: Option<String>,
 
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
