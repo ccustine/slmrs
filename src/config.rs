@@ -183,6 +183,9 @@ pub struct ChannelWeights {
     pub entity_graph: f64,
     #[serde(default = "default_temporal_weight")]
     pub temporal: f64,
+    /// SYNC: Phase 3 5th channel (Python BC-08: default 1.0)
+    #[serde(default = "default_spreading_activation_weight")]
+    pub spreading_activation: f64,
 }
 
 fn default_semantic_weight() -> f64 {
@@ -197,6 +200,9 @@ fn default_entity_graph_weight() -> f64 {
 fn default_temporal_weight() -> f64 {
     1.0
 }
+fn default_spreading_activation_weight() -> f64 {
+    1.0
+}
 
 impl Default for ChannelWeights {
     fn default() -> Self {
@@ -205,6 +211,7 @@ impl Default for ChannelWeights {
             bm25: default_bm25_weight(),
             entity_graph: default_entity_graph_weight(),
             temporal: default_temporal_weight(),
+            spreading_activation: default_spreading_activation_weight(),
         }
     }
 }
@@ -216,6 +223,7 @@ impl ChannelWeights {
         m.insert("bm25".into(), self.bm25);
         m.insert("entity_graph".into(), self.entity_graph);
         m.insert("temporal".into(), self.temporal);
+        m.insert("spreading_activation".into(), self.spreading_activation);
         m
     }
 }
@@ -472,6 +480,267 @@ impl Default for MathConfig {
 }
 
 // ---------------------------------------------------------------------------
+// V3.2 Config Extensions
+// ---------------------------------------------------------------------------
+
+/// Configuration for sleep-time consolidation (Phase 5).
+///
+/// SYNC: Python core/config.py ConsolidationConfig
+/// Ships enabled by default. Users can disable via slm config.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConsolidationConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Lightweight consolidation every N stores
+    #[serde(default = "default_step_count_trigger")]
+    pub step_count_trigger: usize,
+    /// Run on session end
+    #[serde(default = "default_true")]
+    pub session_trigger: bool,
+    /// Idle timeout in seconds (5 min)
+    #[serde(default = "default_idle_timeout_seconds")]
+    pub idle_timeout_seconds: u64,
+    /// Full consolidation every N sessions
+    #[serde(default = "default_scheduled_sessions")]
+    pub scheduled_sessions: usize,
+    /// Total chars across all core memory blocks
+    #[serde(default = "default_core_memory_char_limit")]
+    pub core_memory_char_limit: usize,
+    /// Per-block character limit
+    #[serde(default = "default_block_char_limit")]
+    pub block_char_limit: usize,
+    /// Dedup threshold for compression
+    #[serde(default = "default_compression_similarity")]
+    pub compression_similarity: f64,
+    /// Min access count for promotion
+    #[serde(default = "default_promotion_min_access")]
+    pub promotion_min_access: usize,
+    /// Min trust for promotion
+    #[serde(default = "default_promotion_min_trust")]
+    pub promotion_min_trust: f64,
+    /// Edge decay after N days
+    #[serde(default = "default_decay_days_threshold")]
+    pub decay_days_threshold: u32,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_step_count_trigger() -> usize {
+    50
+}
+fn default_idle_timeout_seconds() -> u64 {
+    300
+}
+fn default_scheduled_sessions() -> usize {
+    5
+}
+fn default_core_memory_char_limit() -> usize {
+    2000
+}
+fn default_block_char_limit() -> usize {
+    500
+}
+fn default_compression_similarity() -> f64 {
+    0.85
+}
+fn default_promotion_min_access() -> usize {
+    3
+}
+fn default_promotion_min_trust() -> f64 {
+    0.5
+}
+fn default_decay_days_threshold() -> u32 {
+    30
+}
+
+impl Default for ConsolidationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            step_count_trigger: default_step_count_trigger(),
+            session_trigger: true,
+            idle_timeout_seconds: default_idle_timeout_seconds(),
+            scheduled_sessions: default_scheduled_sessions(),
+            core_memory_char_limit: default_core_memory_char_limit(),
+            block_char_limit: default_block_char_limit(),
+            compression_similarity: default_compression_similarity(),
+            promotion_min_access: default_promotion_min_access(),
+            promotion_min_trust: default_promotion_min_trust(),
+            decay_days_threshold: default_decay_days_threshold(),
+        }
+    }
+}
+
+/// Configuration for temporal intelligence (Phase 4).
+///
+/// SYNC: Python core/config.py TemporalValidatorConfig
+/// Ships enabled by default. Users can disable via slm config.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TemporalValidatorConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// "a" (sheaf), "b"/"c" (LLM)
+    #[serde(default = "default_temporal_mode")]
+    pub mode: String,
+    /// Mode A threshold (768d)
+    #[serde(default = "default_tv_contradiction_threshold")]
+    pub contradiction_threshold: f64,
+    /// LLM pre-filter threshold (lower to catch more candidates)
+    #[serde(default = "default_llm_prefilter_threshold")]
+    pub llm_prefilter_threshold: f64,
+    /// Max LLM checks per new fact (cost control)
+    #[serde(default = "default_max_llm_checks")]
+    pub max_llm_checks: usize,
+    /// Trust penalty for expired facts
+    #[serde(default = "default_expiration_trust_penalty")]
+    pub expiration_trust_penalty: f64,
+    /// Include expired facts in historical queries
+    #[serde(default = "default_true")]
+    pub include_expired_in_history: bool,
+}
+
+fn default_temporal_mode() -> String {
+    "a".into()
+}
+fn default_tv_contradiction_threshold() -> f64 {
+    0.45
+}
+fn default_llm_prefilter_threshold() -> f64 {
+    0.30
+}
+fn default_max_llm_checks() -> usize {
+    5
+}
+fn default_expiration_trust_penalty() -> f64 {
+    -0.2
+}
+
+impl Default for TemporalValidatorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: default_temporal_mode(),
+            contradiction_threshold: default_tv_contradiction_threshold(),
+            llm_prefilter_threshold: default_llm_prefilter_threshold(),
+            max_llm_checks: default_max_llm_checks(),
+            expiration_trust_penalty: default_expiration_trust_penalty(),
+            include_expired_in_history: true,
+        }
+    }
+}
+
+/// Configuration for the Auto-Invoke Engine (Phase 2).
+///
+/// SYNC: Python core/config.py AutoInvokeConfig
+/// Ships enabled by default. Users can disable via slm config.
+///
+/// References:
+///   - SYNAPSE: FOK gating (fok_threshold = 0.12)
+///   - ACT-R: base-level activation (act_r_decay = 0.5)
+///   - Zep/Hindsight: multi-signal ranking consensus
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoInvokeConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_active_profile")]
+    pub profile_id: String,
+
+    /// Scoring weights (4-signal default) - must sum to 1.0
+    #[serde(default = "default_auto_invoke_weights")]
+    pub weights: HashMap<String, f64>,
+
+    /// ACT-R mode (3-signal alternative) - must sum to 1.0
+    #[serde(default)]
+    pub use_act_r: bool,
+    #[serde(default = "default_act_r_weights")]
+    pub act_r_weights: HashMap<String, f64>,
+    /// Power-law decay exponent
+    #[serde(default = "default_act_r_decay")]
+    pub act_r_decay: f64,
+
+    /// FOK gating (Feeling-of-Knowing)
+    /// SYNC: SYNAPSE minimum score gate
+    #[serde(default = "default_fok_threshold")]
+    pub fok_threshold: f64,
+
+    /// Retrieval limits
+    #[serde(default = "default_max_memories_injected")]
+    pub max_memories_injected: usize,
+    /// candidates = limit * multiplier
+    #[serde(default = "default_candidate_multiplier")]
+    pub candidate_multiplier: usize,
+
+    /// Mode A degradation weights - must sum to 1.0
+    #[serde(default = "default_mode_a_weights")]
+    pub mode_a_weights: HashMap<String, f64>,
+
+    #[serde(default)]
+    pub include_archived: bool,
+    /// Legacy compat with AutoRecall
+    #[serde(default = "default_relevance_threshold")]
+    pub relevance_threshold: f64,
+}
+
+fn default_auto_invoke_weights() -> HashMap<String, f64> {
+    let mut m = HashMap::new();
+    m.insert("similarity".into(), 0.40);
+    m.insert("recency".into(), 0.25);
+    m.insert("frequency".into(), 0.20);
+    m.insert("trust".into(), 0.15);
+    m
+}
+fn default_act_r_weights() -> HashMap<String, f64> {
+    let mut m = HashMap::new();
+    m.insert("similarity".into(), 0.40);
+    m.insert("base_level".into(), 0.35);
+    m.insert("trust".into(), 0.25);
+    m
+}
+fn default_act_r_decay() -> f64 {
+    0.5
+}
+fn default_fok_threshold() -> f64 {
+    0.12
+}
+fn default_max_memories_injected() -> usize {
+    10
+}
+fn default_candidate_multiplier() -> usize {
+    3
+}
+fn default_mode_a_weights() -> HashMap<String, f64> {
+    let mut m = HashMap::new();
+    m.insert("similarity".into(), 0.00);
+    m.insert("recency".into(), 0.40);
+    m.insert("frequency".into(), 0.35);
+    m.insert("trust".into(), 0.25);
+    m
+}
+fn default_relevance_threshold() -> f64 {
+    0.3
+}
+
+impl Default for AutoInvokeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            profile_id: "default".into(),
+            weights: default_auto_invoke_weights(),
+            use_act_r: false,
+            act_r_weights: default_act_r_weights(),
+            act_r_decay: default_act_r_decay(),
+            fok_threshold: default_fok_threshold(),
+            max_memories_injected: default_max_memories_injected(),
+            candidate_multiplier: default_candidate_multiplier(),
+            mode_a_weights: default_mode_a_weights(),
+            include_archived: false,
+            relevance_threshold: default_relevance_threshold(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Master Config
 // ---------------------------------------------------------------------------
 
@@ -497,6 +766,15 @@ pub struct SLMConfig {
     pub retrieval: RetrievalConfig,
     #[serde(default)]
     pub math: MathConfig,
+    /// V3.2: Temporal contradiction detection config
+    #[serde(default)]
+    pub temporal_validator: TemporalValidatorConfig,
+    /// V3.2: Auto-invoke engine config
+    #[serde(default)]
+    pub auto_invoke: AutoInvokeConfig,
+    /// V3.2: Sleep-time consolidation config
+    #[serde(default)]
+    pub consolidation: ConsolidationConfig,
     #[serde(default)]
     pub cold_after_days: Option<u32>,
     #[serde(default)]
@@ -675,6 +953,9 @@ impl SLMConfig {
                     sheaf_contradiction_threshold: 0.45, // 768d threshold
                     ..MathConfig::default()
                 },
+                temporal_validator: TemporalValidatorConfig::default(),
+                auto_invoke: AutoInvokeConfig::default(),
+                consolidation: ConsolidationConfig::default(),
                 cold_after_days: None,
                 archive_after_days: None,
             },
@@ -715,6 +996,9 @@ impl SLMConfig {
                     ..RetrievalConfig::default()
                 },
                 math: MathConfig::default(),
+                temporal_validator: TemporalValidatorConfig::default(),
+                auto_invoke: AutoInvokeConfig::default(),
+                consolidation: ConsolidationConfig::default(),
                 cold_after_days: None,
                 archive_after_days: None,
             },
@@ -751,6 +1035,7 @@ impl SLMConfig {
                     bm25: 1.2,
                     entity_graph: 1.3,
                     temporal: 1.0,
+                    spreading_activation: 1.2, // Phase 3: SA boost in Mode C
                 },
                 encoding: EncodingConfig::default(),
                 retrieval: RetrievalConfig {
@@ -763,6 +1048,9 @@ impl SLMConfig {
                     sheaf_contradiction_threshold: 0.65, // Higher for 3072d embeddings
                     ..MathConfig::default()
                 },
+                temporal_validator: TemporalValidatorConfig::default(),
+                auto_invoke: AutoInvokeConfig::default(),
+                consolidation: ConsolidationConfig::default(),
                 cold_after_days: None,
                 archive_after_days: None,
             },

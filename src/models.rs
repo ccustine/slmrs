@@ -694,6 +694,323 @@ pub struct ComplianceAuditEntry {
 }
 
 // ---------------------------------------------------------------------------
+// V3.2 Models (Associative Memory)
+// ---------------------------------------------------------------------------
+
+/// Type of association edge between facts.
+/// SYNC: Python schema_v32.py CHECK constraint on association_edges.association_type
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssociationType {
+    AutoLink,
+    Hebbian,
+    Consolidation,
+    UserDefined,
+}
+
+impl AssociationType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AutoLink => "auto_link",
+            Self::Hebbian => "hebbian",
+            Self::Consolidation => "consolidation",
+            Self::UserDefined => "user_defined",
+        }
+    }
+}
+
+impl std::fmt::Display for AssociationType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for AssociationType {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto_link" => Ok(Self::AutoLink),
+            "hebbian" => Ok(Self::Hebbian),
+            "consolidation" => Ok(Self::Consolidation),
+            "user_defined" => Ok(Self::UserDefined),
+            other => Err(format!("unknown association type: {other}")),
+        }
+    }
+}
+
+impl Default for AssociationType {
+    fn default() -> Self {
+        Self::AutoLink
+    }
+}
+
+/// Type of core memory block.
+/// SYNC: Python schema_v32.py CHECK constraint on core_memory_blocks.block_type
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockType {
+    UserProfile,
+    ProjectContext,
+    BehavioralPatterns,
+    ActiveDecisions,
+    LearnedPreferences,
+    Custom,
+}
+
+impl BlockType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::UserProfile => "user_profile",
+            Self::ProjectContext => "project_context",
+            Self::BehavioralPatterns => "behavioral_patterns",
+            Self::ActiveDecisions => "active_decisions",
+            Self::LearnedPreferences => "learned_preferences",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+impl std::fmt::Display for BlockType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for BlockType {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "user_profile" => Ok(Self::UserProfile),
+            "project_context" => Ok(Self::ProjectContext),
+            "behavioral_patterns" => Ok(Self::BehavioralPatterns),
+            "active_decisions" => Ok(Self::ActiveDecisions),
+            "learned_preferences" => Ok(Self::LearnedPreferences),
+            "custom" => Ok(Self::Custom),
+            other => Err(format!("unknown block type: {other}")),
+        }
+    }
+}
+
+impl Default for BlockType {
+    fn default() -> Self {
+        Self::Custom
+    }
+}
+
+/// Access type for fact_access_log.
+/// SYNC: Python schema_v32.py CHECK constraint on fact_access_log.access_type
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessType {
+    Recall,
+    AutoInvoke,
+    Search,
+    Consolidation,
+}
+
+impl AccessType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Recall => "recall",
+            Self::AutoInvoke => "auto_invoke",
+            Self::Search => "search",
+            Self::Consolidation => "consolidation",
+        }
+    }
+}
+
+impl std::fmt::Display for AccessType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for AccessType {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "recall" => Ok(Self::Recall),
+            "auto_invoke" => Ok(Self::AutoInvoke),
+            "search" => Ok(Self::Search),
+            "consolidation" => Ok(Self::Consolidation),
+            other => Err(format!("unknown access type: {other}")),
+        }
+    }
+}
+
+impl Default for AccessType {
+    fn default() -> Self {
+        Self::Recall
+    }
+}
+
+/// Fact access log entry (Phase 1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FactAccessLogEntry {
+    #[serde(default = "new_id")]
+    pub log_id: String,
+    #[serde(default)]
+    pub fact_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default = "now_iso")]
+    pub accessed_at: String,
+    #[serde(default)]
+    pub access_type: AccessType,
+    #[serde(default)]
+    pub session_id: String,
+}
+
+/// Embedding metadata (Phase 1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddingMetadata {
+    #[serde(default)]
+    pub vec_rowid: i64,
+    #[serde(default)]
+    pub fact_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default = "default_dimension")]
+    pub dimension: i32,
+    #[serde(default = "now_iso")]
+    pub created_at: String,
+}
+
+fn default_dimension() -> i32 {
+    768
+}
+
+/// Contextual description for a fact (Phase 2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FactContext {
+    #[serde(default)]
+    pub fact_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub contextual_description: String,
+    pub keywords: Option<String>,
+    #[serde(default = "default_generated_by")]
+    pub generated_by: String,
+    #[serde(default = "now_iso")]
+    pub created_at: String,
+}
+
+fn default_generated_by() -> String {
+    "rules".into()
+}
+
+/// Association edge between two facts (Phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssociationEdge {
+    #[serde(default = "new_id")]
+    pub edge_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub source_fact_id: String,
+    #[serde(default)]
+    pub target_fact_id: String,
+    #[serde(default)]
+    pub association_type: AssociationType,
+    #[serde(default = "default_half_weight")]
+    pub weight: f64,
+    #[serde(default)]
+    pub co_access_count: i32,
+    #[serde(default = "now_iso")]
+    pub created_at: String,
+    pub last_strengthened: Option<String>,
+}
+
+fn default_half_weight() -> f64 {
+    0.5
+}
+
+/// Spreading activation cache entry (Phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivationCacheEntry {
+    #[serde(default = "new_id")]
+    pub cache_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub query_hash: String,
+    #[serde(default)]
+    pub node_id: String,
+    #[serde(default)]
+    pub activation_value: f64,
+    #[serde(default)]
+    pub iteration: i32,
+    #[serde(default = "now_iso")]
+    pub created_at: String,
+    #[serde(default = "now_iso")]
+    pub expires_at: String,
+}
+
+/// Graph importance scores for a fact (Phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FactImportance {
+    #[serde(default)]
+    pub fact_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub pagerank_score: f64,
+    pub community_id: Option<i32>,
+    #[serde(default)]
+    pub degree_centrality: f64,
+    #[serde(default = "now_iso")]
+    pub computed_at: String,
+}
+
+/// Bi-temporal validity for a fact (Phase 4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FactTemporalValidity {
+    #[serde(default)]
+    pub fact_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    /// When was this fact true in the real world?
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    /// When did the system learn this fact?
+    #[serde(default = "now_iso")]
+    pub system_created_at: String,
+    /// When was this fact invalidated in the system?
+    pub system_expired_at: Option<String>,
+    /// Fact ID that caused invalidation
+    pub invalidated_by: Option<String>,
+    pub invalidation_reason: Option<String>,
+}
+
+/// Core memory block (Phase 5, sleep-time consolidation).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreMemoryBlock {
+    #[serde(default = "new_id")]
+    pub block_id: String,
+    #[serde(default = "default_profile")]
+    pub profile_id: String,
+    #[serde(default)]
+    pub block_type: BlockType,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub source_fact_ids: Vec<String>,
+    #[serde(default)]
+    pub char_count: i32,
+    #[serde(default = "default_one_i32")]
+    pub version: i32,
+    #[serde(default = "default_generated_by")]
+    pub compiled_by: String,
+    #[serde(default = "now_iso")]
+    pub created_at: String,
+    #[serde(default = "now_iso")]
+    pub updated_at: String,
+}
+
+// ---------------------------------------------------------------------------
 // Retrieval Results (runtime only, not persisted)
 // ---------------------------------------------------------------------------
 

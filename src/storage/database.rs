@@ -1003,4 +1003,545 @@ impl DatabaseManager {
         )?;
         Ok((page_count * page_size) as f64 / (1024.0 * 1024.0))
     }
+
+    // ------------------------------------------------------------------
+    // V3.2: Fact Access Log (Phase 1)
+    // ------------------------------------------------------------------
+
+    /// Store a batch of access log entries.
+    ///
+    /// Python source: storage/access_log.py - store_access_batch()
+    pub fn store_access_log(&self, entry: &FactAccessLogEntry) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO fact_access_log
+               (log_id, fact_id, profile_id, accessed_at, access_type, session_id)
+               VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                entry.log_id,
+                entry.fact_id,
+                entry.profile_id,
+                entry.accessed_at,
+                entry.access_type.as_str(),
+                entry.session_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get the most recent access time for a fact.
+    pub fn get_latest_access_time(&self, fact_id: &str) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT accessed_at FROM fact_access_log
+             WHERE fact_id = ?1 ORDER BY accessed_at DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![fact_id], |row| row.get::<_, String>(0))?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Get the access count for a fact from the access log.
+    pub fn get_access_log_count(&self, fact_id: &str) -> Result<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM fact_access_log WHERE fact_id = ?1",
+            params![fact_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Fact Context (Phase 2)
+    // ------------------------------------------------------------------
+
+    /// Store or replace contextual description for a fact.
+    ///
+    /// Python source: storage/database.py - store_fact_context()
+    pub fn store_fact_context(&self, ctx: &FactContext) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO fact_context
+               (fact_id, profile_id, contextual_description, keywords,
+                generated_by, created_at)
+               VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                ctx.fact_id,
+                ctx.profile_id,
+                ctx.contextual_description,
+                ctx.keywords,
+                ctx.generated_by,
+                ctx.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get contextual description for a fact.
+    pub fn get_fact_context(&self, fact_id: &str) -> Result<Option<FactContext>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM fact_context WHERE fact_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![fact_id], |row| {
+            Ok(FactContext {
+                fact_id: row.get("fact_id")?,
+                profile_id: row.get("profile_id")?,
+                contextual_description: row.get("contextual_description")?,
+                keywords: row.get("keywords")?,
+                generated_by: row.get("generated_by")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Get all contextual descriptions for a profile.
+    pub fn get_all_fact_contexts(&self, profile_id: &str) -> Result<Vec<FactContext>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM fact_context WHERE profile_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![profile_id], |row| {
+            Ok(FactContext {
+                fact_id: row.get("fact_id")?,
+                profile_id: row.get("profile_id")?,
+                contextual_description: row.get("contextual_description")?,
+                keywords: row.get("keywords")?,
+                generated_by: row.get("generated_by")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Delete contextual description for a fact.
+    pub fn delete_fact_context(&self, fact_id: &str) -> Result<bool> {
+        let changed = self.conn.execute(
+            "DELETE FROM fact_context WHERE fact_id = ?1",
+            params![fact_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Association Edges (Phase 3)
+    // ------------------------------------------------------------------
+
+    /// Persist an association edge.
+    ///
+    /// Python source: storage/database.py - store_association_edge()
+    pub fn store_association_edge(&self, edge: &AssociationEdge) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO association_edges
+               (edge_id, profile_id, source_fact_id, target_fact_id,
+                association_type, weight, co_access_count, created_at)
+               VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                edge.edge_id,
+                edge.profile_id,
+                edge.source_fact_id,
+                edge.target_fact_id,
+                edge.association_type.as_str(),
+                edge.weight,
+                edge.co_access_count,
+                edge.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get all association edges where fact_id is source or target.
+    pub fn get_association_edges(
+        &self,
+        fact_id: &str,
+        profile_id: &str,
+    ) -> Result<Vec<AssociationEdge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM association_edges WHERE profile_id = ?1
+             AND (source_fact_id = ?2 OR target_fact_id = ?2)",
+        )?;
+        let rows = stmt.query_map(params![profile_id, fact_id], Self::row_to_association_edge)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Get all association edges for a profile.
+    pub fn get_all_association_edges(&self, profile_id: &str) -> Result<Vec<AssociationEdge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM association_edges WHERE profile_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![profile_id], Self::row_to_association_edge)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Update association edge weight and co_access_count.
+    pub fn update_association_edge(
+        &self,
+        edge_id: &str,
+        weight: f64,
+        co_access_count: i32,
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE association_edges
+             SET weight = ?1, co_access_count = ?2,
+                 last_strengthened = datetime('now')
+             WHERE edge_id = ?3",
+            params![weight, co_access_count, edge_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Delete all association edges for a profile. Returns count.
+    pub fn delete_association_edges(&self, profile_id: &str) -> Result<usize> {
+        let count = self.conn.execute(
+            "DELETE FROM association_edges WHERE profile_id = ?1",
+            params![profile_id],
+        )?;
+        Ok(count)
+    }
+
+    fn row_to_association_edge(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssociationEdge> {
+        Ok(AssociationEdge {
+            edge_id: row.get("edge_id")?,
+            profile_id: row.get("profile_id")?,
+            source_fact_id: row.get("source_fact_id")?,
+            target_fact_id: row.get("target_fact_id")?,
+            association_type: row.get::<_, String>("association_type")?
+                .parse().unwrap_or_default(),
+            weight: row.get("weight")?,
+            co_access_count: row.get("co_access_count")?,
+            created_at: row.get("created_at")?,
+            last_strengthened: row.get("last_strengthened")?,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Activation Cache (Phase 3)
+    // ------------------------------------------------------------------
+
+    /// Persist an activation cache entry.
+    pub fn store_activation_cache(&self, entry: &ActivationCacheEntry) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO activation_cache
+               (cache_id, profile_id, query_hash, node_id,
+                activation_value, iteration, created_at, expires_at)
+               VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                entry.cache_id,
+                entry.profile_id,
+                entry.query_hash,
+                entry.node_id,
+                entry.activation_value,
+                entry.iteration,
+                entry.created_at,
+                entry.expires_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get cached activation results (non-expired).
+    pub fn get_activation_cache(
+        &self,
+        query_hash: &str,
+        profile_id: &str,
+    ) -> Result<Vec<ActivationCacheEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM activation_cache
+             WHERE profile_id = ?1 AND query_hash = ?2
+             AND expires_at > datetime('now')
+             ORDER BY activation_value DESC",
+        )?;
+        let rows = stmt.query_map(params![profile_id, query_hash], |row| {
+            Ok(ActivationCacheEntry {
+                cache_id: row.get("cache_id")?,
+                profile_id: row.get("profile_id")?,
+                query_hash: row.get("query_hash")?,
+                node_id: row.get("node_id")?,
+                activation_value: row.get("activation_value")?,
+                iteration: row.get("iteration")?,
+                created_at: row.get("created_at")?,
+                expires_at: row.get("expires_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Delete expired cache entries. Returns count deleted.
+    pub fn cleanup_activation_cache(&self) -> Result<usize> {
+        let count = self.conn.execute(
+            "DELETE FROM activation_cache WHERE expires_at < datetime('now')",
+            [],
+        )?;
+        Ok(count)
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Fact Importance (Phase 3)
+    // ------------------------------------------------------------------
+
+    /// Persist fact importance scores (PageRank, community, centrality).
+    pub fn store_fact_importance(&self, entry: &FactImportance) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO fact_importance
+               (fact_id, profile_id, pagerank_score, community_id,
+                degree_centrality, computed_at)
+               VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                entry.fact_id,
+                entry.profile_id,
+                entry.pagerank_score,
+                entry.community_id,
+                entry.degree_centrality,
+                entry.computed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get importance scores for a fact.
+    pub fn get_fact_importance(
+        &self,
+        fact_id: &str,
+        profile_id: &str,
+    ) -> Result<Option<FactImportance>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM fact_importance
+             WHERE fact_id = ?1 AND profile_id = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![fact_id, profile_id], |row| {
+            Ok(FactImportance {
+                fact_id: row.get("fact_id")?,
+                profile_id: row.get("profile_id")?,
+                pagerank_score: row.get("pagerank_score")?,
+                community_id: row.get("community_id")?,
+                degree_centrality: row.get("degree_centrality")?,
+                computed_at: row.get("computed_at")?,
+            })
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Get top facts by PageRank score.
+    pub fn get_top_facts_by_pagerank(
+        &self,
+        profile_id: &str,
+        limit: i64,
+    ) -> Result<Vec<FactImportance>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM fact_importance WHERE profile_id = ?1
+             ORDER BY pagerank_score DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![profile_id, limit], |row| {
+            Ok(FactImportance {
+                fact_id: row.get("fact_id")?,
+                profile_id: row.get("profile_id")?,
+                pagerank_score: row.get("pagerank_score")?,
+                community_id: row.get("community_id")?,
+                degree_centrality: row.get("degree_centrality")?,
+                computed_at: row.get("computed_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Temporal Validity (Phase 4)
+    // ------------------------------------------------------------------
+
+    /// Store bi-temporal validity record for a fact.
+    pub fn store_temporal_validity(&self, tv: &FactTemporalValidity) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO fact_temporal_validity
+               (fact_id, profile_id, valid_from, valid_until,
+                system_created_at, system_expired_at,
+                invalidated_by, invalidation_reason)
+               VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                tv.fact_id,
+                tv.profile_id,
+                tv.valid_from,
+                tv.valid_until,
+                tv.system_created_at,
+                tv.system_expired_at,
+                tv.invalidated_by,
+                tv.invalidation_reason,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get temporal validity for a fact.
+    pub fn get_temporal_validity(&self, fact_id: &str) -> Result<Option<FactTemporalValidity>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM fact_temporal_validity WHERE fact_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![fact_id], |row| {
+            Ok(FactTemporalValidity {
+                fact_id: row.get("fact_id")?,
+                profile_id: row.get("profile_id")?,
+                valid_from: row.get("valid_from")?,
+                valid_until: row.get("valid_until")?,
+                system_created_at: row.get("system_created_at")?,
+                system_expired_at: row.get("system_expired_at")?,
+                invalidated_by: row.get("invalidated_by")?,
+                invalidation_reason: row.get("invalidation_reason")?,
+            })
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Invalidate a fact by setting system_expired_at.
+    pub fn invalidate_fact_temporal(
+        &self,
+        fact_id: &str,
+        invalidated_by: &str,
+        reason: &str,
+    ) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE fact_temporal_validity
+             SET system_expired_at = datetime('now'),
+                 invalidated_by = ?1,
+                 invalidation_reason = ?2
+             WHERE fact_id = ?3 AND system_expired_at IS NULL",
+            params![invalidated_by, reason, fact_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Get all valid (non-expired) facts for a profile.
+    pub fn get_valid_facts(&self, profile_id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fact_id FROM fact_temporal_validity
+             WHERE profile_id = ?1 AND system_expired_at IS NULL",
+        )?;
+        let rows = stmt.query_map(params![profile_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Core Memory Blocks (Phase 5)
+    // ------------------------------------------------------------------
+
+    /// Store or replace a core memory block.
+    pub fn store_core_block(&self, block: &CoreMemoryBlock) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO core_memory_blocks
+               (block_id, profile_id, block_type, content,
+                source_fact_ids, char_count, version,
+                compiled_by, created_at, updated_at)
+               VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![
+                block.block_id,
+                block.profile_id,
+                block.block_type.as_str(),
+                block.content,
+                serde_json::to_string(&block.source_fact_ids)?,
+                block.char_count,
+                block.version,
+                block.compiled_by,
+                block.created_at,
+                block.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get all core memory blocks for a profile.
+    pub fn get_core_blocks(&self, profile_id: &str) -> Result<Vec<CoreMemoryBlock>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM core_memory_blocks WHERE profile_id = ?1
+             ORDER BY block_type",
+        )?;
+        let rows = stmt.query_map(params![profile_id], Self::row_to_core_block)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Get a specific core memory block by profile and type.
+    pub fn get_core_block(
+        &self,
+        profile_id: &str,
+        block_type: &str,
+    ) -> Result<Option<CoreMemoryBlock>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM core_memory_blocks
+             WHERE profile_id = ?1 AND block_type = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![profile_id, block_type], Self::row_to_core_block)?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    fn row_to_core_block(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoreMemoryBlock> {
+        Ok(CoreMemoryBlock {
+            block_id: row.get("block_id")?,
+            profile_id: row.get("profile_id")?,
+            block_type: row.get::<_, String>("block_type")?
+                .parse().unwrap_or_default(),
+            content: row.get("content")?,
+            source_fact_ids: json_load_vec_string(row.get("source_fact_ids")?),
+            char_count: row.get("char_count")?,
+            version: row.get("version")?,
+            compiled_by: row.get("compiled_by")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // V3.2: Embedding Metadata (Phase 1)
+    // ------------------------------------------------------------------
+
+    /// Store embedding metadata for a fact.
+    pub fn store_embedding_metadata(
+        &self,
+        fact_id: &str,
+        profile_id: &str,
+        model_name: &str,
+        dimension: i32,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO embedding_metadata
+               (fact_id, profile_id, model_name, dimension)
+               VALUES (?1,?2,?3,?4)",
+            params![fact_id, profile_id, model_name, dimension],
+        )?;
+        Ok(())
+    }
+
+    /// Get embedding metadata for a fact.
+    pub fn get_embedding_metadata(&self, fact_id: &str) -> Result<Option<EmbeddingMetadata>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM embedding_metadata WHERE fact_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![fact_id], |row| {
+            Ok(EmbeddingMetadata {
+                vec_rowid: row.get("vec_rowid")?,
+                fact_id: row.get("fact_id")?,
+                profile_id: row.get("profile_id")?,
+                model_name: row.get("model_name")?,
+                dimension: row.get("dimension")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
 }
