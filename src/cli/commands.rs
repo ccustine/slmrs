@@ -2249,6 +2249,52 @@ fn write_mcp_config(target: &IdeTarget, binary: &str) -> Result<bool> {
 // doctor
 // ---------------------------------------------------------------------------
 
+/// Run memory consolidation cycle.
+///
+/// Compiles core memory blocks, decays stale edges, recomputes graph metrics,
+/// and derives new associations.
+pub fn cmd_consolidate(ctx: &CmdCtx, lightweight: bool) -> Result<()> {
+    use crate::encoding::consolidation_engine::ConsolidationEngine;
+
+    let engine = ConsolidationEngine::new(ctx.db(), ctx.config().consolidation.clone(), ctx.config().mode.as_str());
+    let result = engine.consolidate(ctx.profile_id(), lightweight);
+
+    if ctx.json {
+        let json_str = serde_json::to_string_pretty(&result)?;
+        println!("{json_str}");
+    } else {
+        let mode = if lightweight { "lightweight" } else { "full" };
+        println!("Consolidation ({mode}) for profile '{}':", result.profile_id);
+
+        if let Some(blocks) = &result.blocks {
+            println!("  Blocks compiled: {} (mode: {})", blocks.blocks_compiled, blocks.mode);
+        }
+        if let Some(promoted) = &result.promoted {
+            println!("  Promoted: {}/{} candidates", promoted.promoted, promoted.candidates);
+        }
+        if let Some(decayed) = &result.decayed {
+            println!("  Edges decayed: {}", decayed.decayed);
+        }
+        if let Some(graph) = &result.graph_stats {
+            println!("  Graph: {} nodes, {} edges, {} communities",
+                graph.node_count, graph.edge_count, graph.community_count);
+        }
+        if let Some(assoc) = &result.new_associations {
+            println!("  New associations: {}", assoc.summary_facts_linked);
+        }
+
+        if result.success {
+            println!("  Status: OK");
+        } else if let Some(err) = &result.error {
+            println!("  Status: FAILED - {err}");
+        }
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+
 /// Pre-flight health checks for slmrs installation.
 ///
 /// Python source: cmd_doctor() in cli/commands.py

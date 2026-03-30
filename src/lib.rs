@@ -92,6 +92,7 @@ pub mod engine;
 pub mod server;
 pub mod mcp;
 pub mod cli;
+pub mod hooks;
 pub mod daemon;
 pub mod tui;
 

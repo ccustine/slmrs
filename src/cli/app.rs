@@ -153,6 +153,13 @@ pub enum Command {
         list: bool,
     },
 
+    /// Run memory consolidation (compile core blocks, decay edges, recompute graph)
+    Consolidate {
+        /// Run lightweight consolidation (blocks + decay only)
+        #[arg(long)]
+        lightweight: bool,
+    },
+
     /// Pre-flight health checks
     Doctor,
 

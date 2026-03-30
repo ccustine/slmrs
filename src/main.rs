@@ -162,6 +162,8 @@ fn main() {
 
         Command::Connect { ref ide, list } => commands::cmd_connect(&ctx, ide.as_deref(), list),
 
+        Command::Consolidate { lightweight } => commands::cmd_consolidate(&ctx, lightweight),
+
         Command::Doctor => commands::cmd_doctor(&ctx),
 
         Command::RebuildFts => commands::cmd_rebuild_fts(&ctx),
