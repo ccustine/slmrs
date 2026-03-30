@@ -1251,3 +1251,83 @@ pub async fn run_stdio() -> anyhow::Result<()> {
     service.waiting().await?;
     Ok(())
 }
+
+/// Run MCP server in shim mode - forward all requests to the daemon.
+///
+/// Instead of running a full MemoryEngine, this connects to the daemon
+/// over Unix domain socket and proxies MCP JSON-RPC messages. Falls back
+/// to `run_stdio()` if the daemon is not available.
+pub async fn run_stdio_shim() -> anyhow::Result<()> {
+    use crate::daemon::client;
+    use crate::daemon::protocol::{ClientMessage, DaemonMessage};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive(tracing::Level::INFO.into()),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+
+    tracing::info!("Starting slmrs MCP shim (forwarding to daemon)");
+
+    let mut conn = client::connect().await?;
+
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut reader = BufReader::new(stdin);
+    let mut line = String::new();
+
+    // MCP uses JSON-RPC over stdin/stdout, one JSON object per line
+    loop {
+        line.clear();
+        let bytes_read = reader.read_line(&mut line).await?;
+        if bytes_read == 0 {
+            break; // EOF - IDE closed the pipe
+        }
+
+        let payload: serde_json::Value = match serde_json::from_str(line.trim()) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("Invalid JSON from stdin: {}", e);
+                continue;
+            }
+        };
+
+        // Forward to daemon
+        let response = conn
+            .request(&ClientMessage::McpRequest { payload })
+            .await?;
+
+        match response {
+            DaemonMessage::McpResponse { payload } => {
+                let mut out = serde_json::to_vec(&payload)?;
+                out.push(b'\n');
+                stdout.write_all(&out).await?;
+                stdout.flush().await?;
+            }
+            DaemonMessage::Error { message } => {
+                tracing::error!("Daemon error: {}", message);
+                // Send JSON-RPC error back to IDE
+                let error_response = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": -32000,
+                        "message": message,
+                    }
+                });
+                let mut out = serde_json::to_vec(&error_response)?;
+                out.push(b'\n');
+                stdout.write_all(&out).await?;
+                stdout.flush().await?;
+            }
+            _ => {
+                tracing::warn!("Unexpected response from daemon");
+            }
+        }
+    }
+
+    Ok(())
+}
