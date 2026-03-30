@@ -81,12 +81,22 @@ impl<'a> ContextGenerator<'a> {
         };
 
         let date_str = fact.observation_date.as_deref()
-            .unwrap_or_else(|| &fact.created_at[..10.min(fact.created_at.len())]);
+            .unwrap_or_else(|| {
+                // Safe char-boundary truncation for date prefix
+                let end = fact.created_at.char_indices()
+                    .nth(10)
+                    .map(|(i, _)| i)
+                    .unwrap_or(fact.created_at.len());
+                &fact.created_at[..end]
+            });
 
-        let topic = if fact.content.len() > 60 {
-            fact.content[..60].trim_end_matches('.').to_string()
-        } else {
-            fact.content.trim_end_matches('.').to_string()
+        let topic = {
+            // Safe char-boundary truncation at ~60 chars
+            let end = fact.content.char_indices()
+                .nth(60)
+                .map(|(i, _)| i)
+                .unwrap_or(fact.content.len());
+            fact.content[..end].trim_end_matches('.').to_string()
         };
 
         // SYNC: Python type_labels dict in _rules_based()
@@ -189,7 +199,10 @@ impl<'a> ContextGenerator<'a> {
         match serde_json::from_str::<LlmResponse>(&response) {
             Ok(parsed) => {
                 let desc = parsed.description.unwrap_or_default();
-                let desc = if desc.len() > 500 { desc[..500].to_string() } else { desc };
+                let desc = {
+                    let end = desc.char_indices().nth(500).map(|(i, _)| i).unwrap_or(desc.len());
+                    if end < desc.len() { desc[..end].to_string() } else { desc }
+                };
                 let kw = parsed.keywords.unwrap_or_default().into_iter().take(10).collect();
                 let generated_by = if mode == "b" { "ollama" } else { "cloud" };
 

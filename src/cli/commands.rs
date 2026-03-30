@@ -2249,6 +2249,120 @@ fn write_mcp_config(target: &IdeTarget, binary: &str) -> Result<bool> {
 // doctor
 // ---------------------------------------------------------------------------
 
+/// Backfill v3.2 data for existing facts.
+///
+/// Generates context descriptions and association edges for facts
+/// that were stored before v3.2 code was deployed. Then runs a full
+/// consolidation to populate core memory blocks and graph importance.
+pub fn cmd_migrate(ctx: &CmdCtx) -> Result<()> {
+    use crate::encoding::auto_linker::AutoLinker;
+    use crate::encoding::context_generator::ContextGenerator;
+    use crate::encoding::consolidation_engine::ConsolidationEngine;
+    use crate::models::{FactContext, now_iso};
+
+    let profile_id = ctx.profile_id();
+    let db = ctx.db();
+
+    // Step 1: Count what needs backfilling
+    let all_facts = db.get_facts_by_profile(profile_id, 100_000)?;
+    let existing_contexts = db.get_all_fact_contexts(profile_id)?;
+    let context_ids: std::collections::HashSet<String> = existing_contexts
+        .iter()
+        .map(|c| c.fact_id.clone())
+        .collect();
+
+    let needs_context: Vec<_> = all_facts.iter()
+        .filter(|f| !context_ids.contains(&f.fact_id))
+        .collect();
+
+    let facts_with_embeddings: Vec<_> = all_facts.iter()
+        .filter(|f| f.embedding.is_some())
+        .collect();
+
+    let existing_edges = db.get_all_association_edges(profile_id)
+        .unwrap_or_default();
+
+    // Facts that have edges already (as source)
+    let linked_ids: std::collections::HashSet<String> = existing_edges
+        .iter()
+        .map(|e| e.source_fact_id.clone())
+        .collect();
+
+    let needs_linking: Vec<_> = facts_with_embeddings.iter()
+        .filter(|f| !linked_ids.contains(&f.fact_id))
+        .collect();
+
+    println!("v3.2 Migration for profile '{profile_id}':");
+    println!("  Total facts: {}", all_facts.len());
+    println!("  Facts needing context descriptions: {}", needs_context.len());
+    println!("  Facts with embeddings: {}", facts_with_embeddings.len());
+    println!("  Facts needing association edges: {}", needs_linking.len());
+    println!();
+
+    // Step 2: Backfill context descriptions (rules-based, fast)
+    if !needs_context.is_empty() {
+        print!("  Generating context descriptions...");
+        let ctx_gen = ContextGenerator::new(None); // Mode A rules, no LLM
+        let mut generated = 0;
+        for fact in &needs_context {
+            let result = ctx_gen.rules_based(fact); // Direct call, no async needed
+            let fact_ctx = FactContext {
+                fact_id: fact.fact_id.clone(),
+                profile_id: profile_id.into(),
+                contextual_description: result.description,
+                keywords: Some(result.keywords.join(", ")),
+                generated_by: result.generated_by,
+                created_at: now_iso(),
+            };
+            if db.store_fact_context(&fact_ctx).is_ok() {
+                generated += 1;
+            }
+        }
+        println!(" {generated} done");
+    }
+
+    // Step 3: Backfill association edges (cosine similarity scan)
+    if !needs_linking.is_empty() {
+        print!("  Creating association edges...");
+        let linker = AutoLinker::new(db);
+        let mut total_linked = 0;
+
+        // Process in batches to show progress
+        for (i, fact) in needs_linking.iter().enumerate() {
+            let linked = linker.link_new_fact(fact, profile_id, &all_facts);
+            total_linked += linked.len();
+            if (i + 1) % 500 == 0 {
+                print!(" [{}/{}]", i + 1, needs_linking.len());
+            }
+        }
+        println!(" {total_linked} edges created");
+    }
+
+    // Step 4: Run full consolidation
+    println!("  Running consolidation...");
+    let ce = ConsolidationEngine::new(
+        db,
+        ctx.config().consolidation.clone(),
+        ctx.config().mode.as_str(),
+    );
+    let result = ce.consolidate(profile_id, false);
+
+    if let Some(blocks) = &result.blocks {
+        println!("    Core blocks compiled: {}", blocks.blocks_compiled);
+    }
+    if let Some(graph) = &result.graph_stats {
+        println!("    Graph: {} nodes, {} edges, {} communities",
+            graph.node_count, graph.edge_count, graph.community_count);
+    }
+
+    println!();
+    println!("  Migration complete.");
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+
 /// Run memory consolidation cycle.
 ///
 /// Compiles core memory blocks, decays stale edges, recomputes graph metrics,

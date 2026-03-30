@@ -319,11 +319,8 @@ impl<'a> AutoInvoker<'a> {
         let mut lines = vec!["# Relevant Memory Context".to_string(), String::new()];
 
         for r in results {
-            let preview = if r.content.len() > 200 {
-                &r.content[..200]
-            } else {
-                &r.content
-            };
+            let end = r.content.char_indices().nth(200).map(|(i, _)| i).unwrap_or(r.content.len());
+            let preview = &r.content[..end];
             let mut line = format!("- [{}] {}", r.fact_type, preview);
             if !r.contextual_description.is_empty() {
                 line.push_str(&format!("\n  > Context: {}", r.contextual_description));

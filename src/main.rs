@@ -164,6 +164,8 @@ fn main() {
 
         Command::Consolidate { lightweight } => commands::cmd_consolidate(&ctx, lightweight),
 
+        Command::Migrate => commands::cmd_migrate(&ctx),
+
         Command::Doctor => commands::cmd_doctor(&ctx),
 
         Command::RebuildFts => commands::cmd_rebuild_fts(&ctx),

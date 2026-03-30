@@ -261,7 +261,7 @@ impl<'a> ConsolidationEngine<'a> {
         } else {
             let parts: Vec<&str> = pref_content.iter().map(|f| f.content.as_str()).collect();
             let joined = parts.join("\n---\n");
-            if joined.len() > block_limit { joined[..block_limit].to_string() } else { joined }
+            truncate_utf8(&joined, block_limit)
         };
         self.store_core_block(
             profile_id, "learned_preferences",
@@ -422,11 +422,7 @@ impl<'a> ConsolidationEngine<'a> {
         }
         let parts: Vec<&str> = facts.iter().map(|f| f.content.as_str()).collect();
         let joined = parts.join("\n---\n");
-        if joined.len() > char_limit {
-            joined[..char_limit].to_string()
-        } else {
-            joined
-        }
+        truncate_utf8(&joined, char_limit)
     }
 
     fn compile_behavioral_block(&self, profile_id: &str, char_limit: usize) -> String {
@@ -447,11 +443,7 @@ impl<'a> ConsolidationEngine<'a> {
             .collect();
 
         let content = parts.join("\n---\n");
-        if content.len() > char_limit {
-            content[..char_limit].to_string()
-        } else {
-            content
-        }
+        truncate_utf8(&content, char_limit)
     }
 
     fn store_core_block(
@@ -484,6 +476,15 @@ impl<'a> ConsolidationEngine<'a> {
             warn!("Failed to store core block {block_type}: {e}");
         }
     }
+}
+
+/// Truncate a string at a char boundary, not exceeding `max_chars` characters.
+fn truncate_utf8(s: &str, max_chars: usize) -> String {
+    let end = s.char_indices()
+        .nth(max_chars)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    s[..end].to_string()
 }
 
 #[cfg(test)]

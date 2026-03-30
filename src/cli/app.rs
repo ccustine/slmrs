@@ -160,6 +160,9 @@ pub enum Command {
         lightweight: bool,
     },
 
+    /// Backfill v3.2 data for existing facts (context, associations, graph)
+    Migrate,
+
     /// Pre-flight health checks
     Doctor,
 

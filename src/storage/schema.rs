@@ -11,7 +11,9 @@ use rusqlite::Connection;
 
 /// Schema version for migration tracking.
 /// SYNC: schema must be compatible with Python storage/schema.py tables
-pub const SCHEMA_VERSION: i32 = 1;
+/// Version 1: Initial v3.1.x schema
+/// Version 2: v3.2 associative memory extension (8 new tables)
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// Create every table, index, trigger, and FTS5 virtual table.
 ///
@@ -488,7 +490,20 @@ pub fn create_all_tables(conn: &Connection) -> anyhow::Result<()> {
     if count == 0 {
         conn.execute(
             "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
-            rusqlite::params![SCHEMA_VERSION, "Initial schema - zero dead tables"],
+            rusqlite::params![SCHEMA_VERSION, "Initial schema with v3.2 extensions"],
+        )?;
+    }
+
+    // Record v3.2 migration if upgrading from v1
+    let max_version: i32 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |row| row.get(0),
+    )?;
+    if max_version < 2 {
+        conn.execute(
+            "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
+            rusqlite::params![2, "v3.2 associative memory: 8 new tables, context gen, auto-linker, spreading activation, temporal validator, consolidation, auto-invoker"],
         )?;
     }
 
