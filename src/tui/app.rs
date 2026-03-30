@@ -10,6 +10,7 @@ use ratatui::Frame;
 use std::time::Duration;
 
 use super::command_palette::CommandPalette;
+use super::help::HelpOverlay;
 use super::sidebar::Sidebar;
 use super::status_bar;
 use super::theme;
@@ -34,6 +35,7 @@ use super::views::status::StatusView;
 use super::views::triage::TriageView;
 use crate::config::SLMConfig;
 use crate::daemon::client::DaemonConnection;
+use crate::daemon::protocol::DaemonMessage;
 use crate::engine::MemoryEngine;
 
 /// Which sidebar section is active.
@@ -95,6 +97,7 @@ pub struct App {
     pub export_view: ExportView,
     pub events_overlay: EventsOverlay,
     pub command_palette: CommandPalette,
+    pub help_overlay: HelpOverlay,
     pub should_quit: bool,
 }
 
@@ -141,6 +144,7 @@ impl App {
             export_view: ExportView::new(),
             events_overlay: EventsOverlay::new(),
             command_palette: CommandPalette::new(),
+            help_overlay: HelpOverlay::new(),
             should_quit: false,
         })
     }
@@ -167,6 +171,14 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyCode, modifiers: KeyModifiers) {
+        // Help overlay captures ? to close, ignores everything else
+        if self.help_overlay.visible {
+            if key == KeyCode::Char('?') || key == KeyCode::Esc {
+                self.help_overlay.toggle();
+            }
+            return;
+        }
+
         // Command palette captures all keys when visible
         if self.command_palette.visible {
             if let Some(view) = self.command_palette.handle_key(key) {
@@ -196,6 +208,10 @@ impl App {
 
         // Global keys (work regardless of focus)
         match key {
+            KeyCode::Char('?') => {
+                self.help_overlay.toggle();
+                return;
+            }
             KeyCode::Char('/') => {
                 self.command_palette.open();
                 return;
@@ -291,7 +307,31 @@ impl App {
     }
 
     async fn poll_daemon_events(&mut self) {
-        // Will be implemented when event streaming is wired up
+        if let Some(ref mut conn) = self.daemon_conn {
+            // Non-blocking check for events (1ms timeout)
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(1),
+                conn.recv(),
+            )
+            .await
+            {
+                Ok(Ok(Some(DaemonMessage::Event { event }))) => {
+                    self.events_overlay.push(event);
+                }
+                Ok(Ok(Some(_))) => {
+                    // McpResponse or Error - not expected on event subscription
+                }
+                Ok(Ok(None)) => {
+                    // Daemon disconnected
+                    self.daemon_conn = None;
+                }
+                Ok(Err(_)) => {
+                    // Connection error
+                    self.daemon_conn = None;
+                }
+                Err(_) => {} // Timeout - no event available, that's fine
+            }
+        }
     }
 
     fn render(&mut self, frame: &mut Frame) {
@@ -350,6 +390,7 @@ impl App {
 
         // Overlays (rendered last, on top of everything)
         self.events_overlay.render(frame, frame.area());
+        self.help_overlay.render(frame, frame.area());
         self.command_palette.render(frame, frame.area());
     }
 }

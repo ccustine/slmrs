@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod command_palette;
+pub mod help;
 pub mod sidebar;
 pub mod status_bar;
 pub mod theme;
