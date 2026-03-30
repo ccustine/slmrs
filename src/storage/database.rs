@@ -634,6 +634,17 @@ impl DatabaseManager {
         }
     }
 
+    /// Count facts that have fisher_mean set (non-null).
+    pub fn count_fisher_facts(&self, profile_id: &str) -> Result<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM atomic_facts
+             WHERE profile_id = ?1 AND fisher_mean IS NOT NULL",
+            params![profile_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
     /// Count facts that have a langevin_position set (non-null).
     pub fn count_langevin_facts(&self, profile_id: &str) -> Result<i64> {
         let count: i64 = self.conn.query_row(
@@ -693,6 +704,31 @@ impl DatabaseManager {
             Some(row) => Ok(Some(row?)),
             None => Ok(None),
         }
+    }
+
+    /// List all profiles.
+    pub fn get_profiles(&self) -> Result<Vec<Profile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM profiles ORDER BY profile_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let config_json: String = row.get("config_json")?;
+            let config: HashMap<String, serde_json::Value> =
+                serde_json::from_str(&config_json).unwrap_or_default();
+            Ok(Profile {
+                profile_id: row.get("profile_id")?,
+                name: row.get("name")?,
+                description: row.get("description")?,
+                personality: row.get("personality")?,
+                mode: row.get::<_, String>("mode")?
+                    .parse().unwrap_or_default(),
+                created_at: row.get("created_at")?,
+                last_used: row.get("last_used")?,
+                config,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     pub fn delete_profile(&self, profile_id: &str) -> Result<bool> {

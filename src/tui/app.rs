@@ -1,10 +1,10 @@
 //! TUI application state and event loop.
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use std::time::Duration;
@@ -13,12 +13,21 @@ use super::command_palette::CommandPalette;
 use super::sidebar::Sidebar;
 use super::status_bar;
 use super::theme;
+use super::views::audit::AuditView;
+use super::views::entities::EntitiesView;
+use super::views::events::EventsOverlay;
+use super::views::export::ExportView;
+use super::views::graph::GraphView;
 use super::views::health::HealthView;
+use super::views::lifecycle::LifecycleView;
 use super::views::math_health::MathHealthView;
 use super::views::mode::ModeView;
+use super::views::outcomes::OutcomesView;
+use super::views::patterns::PatternsView;
 use super::views::profiles::ProfilesView;
 use super::views::recall::RecallView;
 use super::views::recent::RecentView;
+use super::views::remember::RememberView;
 use super::views::search::SearchView;
 use super::views::settings::SettingsView;
 use super::views::status::StatusView;
@@ -76,6 +85,15 @@ pub struct App {
     pub profiles_view: ProfilesView,
     pub mode_view: ModeView,
     pub settings_view: SettingsView,
+    pub remember_view: RememberView,
+    pub graph_view: GraphView,
+    pub entities_view: EntitiesView,
+    pub patterns_view: PatternsView,
+    pub outcomes_view: OutcomesView,
+    pub audit_view: AuditView,
+    pub lifecycle_view: LifecycleView,
+    pub export_view: ExportView,
+    pub events_overlay: EventsOverlay,
     pub command_palette: CommandPalette,
     pub should_quit: bool,
 }
@@ -113,6 +131,15 @@ impl App {
             profiles_view: ProfilesView::new(),
             mode_view: ModeView::new(),
             settings_view: SettingsView::new(),
+            remember_view: RememberView::new(),
+            graph_view: GraphView::new(),
+            entities_view: EntitiesView::new(),
+            patterns_view: PatternsView::new(),
+            outcomes_view: OutcomesView::new(),
+            audit_view: AuditView::new(),
+            lifecycle_view: LifecycleView::new(),
+            export_view: ExportView::new(),
+            events_overlay: EventsOverlay::new(),
             command_palette: CommandPalette::new(),
             should_quit: false,
         })
@@ -127,7 +154,7 @@ impl App {
             if event::poll(Duration::from_millis(50))? {
                 if let Event::Key(key) = event::read()? {
                     if key.kind == KeyEventKind::Press {
-                        self.handle_key(key.code);
+                        self.handle_key(key.code, key.modifiers);
                     }
                 }
             }
@@ -139,7 +166,7 @@ impl App {
         Ok(())
     }
 
-    fn handle_key(&mut self, key: KeyCode) {
+    fn handle_key(&mut self, key: KeyCode, modifiers: KeyModifiers) {
         // Command palette captures all keys when visible
         if self.command_palette.visible {
             if let Some(view) = self.command_palette.handle_key(key) {
@@ -171,6 +198,10 @@ impl App {
         match key {
             KeyCode::Char('/') => {
                 self.command_palette.open();
+                return;
+            }
+            KeyCode::Char('e') if modifiers.contains(KeyModifiers::NONE) && self.sidebar_focused => {
+                self.events_overlay.toggle();
                 return;
             }
             KeyCode::Char('q') => {
@@ -227,12 +258,14 @@ impl App {
                 ActiveView::Profiles => self.profiles_view.handle_key(key, &self.engine),
                 ActiveView::Mode => self.mode_view.handle_key(key, &self.engine),
                 ActiveView::Settings => self.settings_view.handle_key(key, &self.engine),
-                _ => {
-                    // Unimplemented views - Esc goes back to sidebar
-                    if key == KeyCode::Esc {
-                        self.sidebar_focused = true;
-                    }
-                }
+                ActiveView::Remember => self.remember_view.handle_key(key, modifiers, &self.engine),
+                ActiveView::Graph => self.graph_view.handle_key(key, &self.engine),
+                ActiveView::Entities => self.entities_view.handle_key(key, &self.engine),
+                ActiveView::Patterns => self.patterns_view.handle_key(key, &self.engine),
+                ActiveView::Outcomes => self.outcomes_view.handle_key(key),
+                ActiveView::AuditTrail => self.audit_view.handle_key(key, &self.engine),
+                ActiveView::Lifecycle => self.lifecycle_view.handle_key(key, &self.engine),
+                ActiveView::Export => self.export_view.handle_key(key),
             }
         }
     }
@@ -248,6 +281,11 @@ impl App {
             ActiveView::Profiles => self.profiles_view.load(&self.engine),
             ActiveView::Mode => self.mode_view.load(&self.engine),
             ActiveView::Settings => self.settings_view.load(&self.engine),
+            ActiveView::Graph => self.graph_view.load(&self.engine),
+            ActiveView::Entities => self.entities_view.load(&self.engine),
+            ActiveView::Patterns => self.patterns_view.load(&self.engine),
+            ActiveView::AuditTrail => self.audit_view.load(&self.engine),
+            ActiveView::Lifecycle => self.lifecycle_view.load(&self.engine),
             _ => {}
         }
     }
@@ -290,19 +328,14 @@ impl App {
             ActiveView::Profiles => self.profiles_view.render(frame, main),
             ActiveView::Mode => self.mode_view.render(frame, main),
             ActiveView::Settings => self.settings_view.render(frame, main),
-            _ => {
-                let placeholder = Paragraph::new(format!(
-                    "  {:?} view - not yet implemented",
-                    self.active_view
-                ))
-                .style(Style::new().fg(theme::MUTED))
-                .block(
-                    Block::bordered()
-                        .border_style(Style::new().fg(theme::BORDER))
-                        .style(Style::new().bg(theme::BG)),
-                );
-                frame.render_widget(placeholder, main);
-            }
+            ActiveView::Remember => self.remember_view.render(frame, main),
+            ActiveView::Graph => self.graph_view.render(frame, main),
+            ActiveView::Entities => self.entities_view.render(frame, main),
+            ActiveView::Patterns => self.patterns_view.render(frame, main),
+            ActiveView::Outcomes => self.outcomes_view.render(frame, main),
+            ActiveView::AuditTrail => self.audit_view.render(frame, main),
+            ActiveView::Lifecycle => self.lifecycle_view.render(frame, main),
+            ActiveView::Export => self.export_view.render(frame, main),
         }
 
         // Status bar
@@ -312,10 +345,11 @@ impl App {
             profile: self.engine.profile_id.clone(),
             fact_count,
             daemon_connected: self.daemon_conn.is_some(),
-            pending_events: 0,
+            pending_events: self.events_overlay.pending_count(),
         });
 
-        // Command palette overlay (rendered last, on top of everything)
+        // Overlays (rendered last, on top of everything)
+        self.events_overlay.render(frame, frame.area());
         self.command_palette.render(frame, frame.area());
     }
 }
