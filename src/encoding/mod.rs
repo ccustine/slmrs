@@ -33,3 +33,5 @@ pub mod consolidator;
 pub mod graph_builder;
 pub mod signal_inference;
 pub mod pipeline;
+pub mod context_generator;
+pub mod auto_linker;

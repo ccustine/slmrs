@@ -252,6 +252,37 @@ impl MemoryEngine {
             fact_ids.push(fact.fact_id.clone());
         }
 
+        // V3.2: Context generation + auto-linking
+        {
+            let mode_str = self.config.mode.as_str();
+            let ctx_gen = encoding::context_generator::ContextGenerator::new(
+                self.llm.as_ref(),
+            );
+            for fact in &facts {
+                // Generate contextual description
+                let ctx_result = ctx_gen.generate(fact, mode_str).await;
+                let fact_ctx = FactContext {
+                    fact_id: fact.fact_id.clone(),
+                    profile_id: self.profile_id.clone(),
+                    contextual_description: ctx_result.description,
+                    keywords: Some(ctx_result.keywords.join(", ")),
+                    generated_by: ctx_result.generated_by,
+                    created_at: now_iso(),
+                };
+                let _ = self.db.store_fact_context(&fact_ctx);
+            }
+
+            // Auto-link new facts to existing similar facts
+            if has_embedding {
+                let all_facts = self.db.get_facts_by_profile(&self.profile_id, 10000)
+                    .unwrap_or_default();
+                let linker = encoding::auto_linker::AutoLinker::new(&self.db);
+                for fact in &facts {
+                    linker.link_new_fact(fact, &self.profile_id, &all_facts);
+                }
+            }
+        }
+
         // Audit trail
         let audit = ComplianceAuditEntry {
             audit_id: new_id(),
