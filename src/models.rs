@@ -535,7 +535,7 @@ pub struct TemporalEvent {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GraphEdge {
     #[serde(default = "new_id")]
     pub edge_id: String,
@@ -903,7 +903,7 @@ fn default_generated_by() -> String {
 }
 
 /// Association edge between two facts (Phase 3).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AssociationEdge {
     #[serde(default = "new_id")]
     pub edge_id: String,

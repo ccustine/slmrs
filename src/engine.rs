@@ -450,7 +450,13 @@ impl MemoryEngine {
                 rounds,
             })
         } else {
-            // Standard 4-channel retrieval
+            // Load edges for 5th channel (spreading activation)
+            let graph_edges = self.db.get_edges_by_profile(&self.profile_id)
+                .unwrap_or_default();
+            let assoc_edges = self.db.get_all_association_edges(&self.profile_id)
+                .unwrap_or_default();
+
+            // Standard 5-channel retrieval
             let response = retrieval::engine::recall(
                 query,
                 &facts,
@@ -460,6 +466,8 @@ impl MemoryEngine {
                 self.config.math.fisher_temperature,
                 &self.config.math.fisher_mode,
                 None,
+                Some(&graph_edges),
+                Some(&assoc_edges),
             );
 
             // Increment access counts + record implicit feedback

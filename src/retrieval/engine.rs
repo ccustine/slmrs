@@ -24,8 +24,12 @@ use crate::retrieval::entity_channel::EntityGraphChannel;
 use crate::retrieval::fusion::{weighted_rrf, FusionResult};
 use crate::retrieval::reranker::Reranker;
 use crate::retrieval::semantic_channel::SemanticChannel;
+use crate::retrieval::spreading_activation::{
+    SpreadingActivationChannel, SpreadingActivationConfig, UnifiedGraph,
+};
 use crate::retrieval::strategy::{QueryStrategy, QueryStrategyClassifier};
 use crate::retrieval::temporal_channel::TemporalChannel;
+use crate::models::{AssociationEdge, GraphEdge};
 
 // ---------------------------------------------------------------------------
 // RetrievalEngine
@@ -49,7 +53,7 @@ pub fn recall_facts(
     fisher_temperature: f64,
     fisher_mode: &str,
 ) -> Vec<(AtomicFact, f64)> {
-    let response = recall(query, facts, config, base_weights, query_embedding, fisher_temperature, fisher_mode, None);
+    let response = recall(query, facts, config, base_weights, query_embedding, fisher_temperature, fisher_mode, None, None, None);
     response.results.into_iter().map(|r| (r.fact, r.score)).collect()
 }
 
@@ -62,6 +66,8 @@ pub fn recall(
     fisher_temperature: f64,
     fisher_mode: &str,
     reranker: Option<&dyn Reranker>,
+    graph_edges: Option<&[GraphEdge]>,
+    assoc_edges: Option<&[AssociationEdge]>,
 ) -> RecallResponse {
     let t0 = std::time::Instant::now();
 
@@ -119,6 +125,30 @@ pub fn recall(
         let r = temporal.search(query, facts, config.bm25_top_k);
         if !r.is_empty() {
             ch_results.insert("temporal".into(), r);
+        }
+    }
+
+    // V3.2: Spreading activation channel (5th channel)
+    if !disabled.contains("spreading_activation") {
+        if let (Some(ge), Some(ae)) = (graph_edges, assoc_edges) {
+            if !ge.is_empty() || !ae.is_empty() {
+                // Use semantic results as seed nodes
+                let seeds: Vec<(String, f64)> = ch_results
+                    .get("semantic")
+                    .cloned()
+                    .unwrap_or_default();
+
+                if !seeds.is_empty() {
+                    let graph = UnifiedGraph::build(ge, ae);
+                    let sa_channel = SpreadingActivationChannel::new(
+                        SpreadingActivationConfig::default(),
+                    );
+                    let r = sa_channel.search(&seeds, &graph, config.bm25_top_k);
+                    if !r.is_empty() {
+                        ch_results.insert("spreading_activation".into(), r);
+                    }
+                }
+            }
         }
     }
 
@@ -304,7 +334,7 @@ mod tests {
     fn test_recall_empty_facts() {
         let config = RetrievalConfig::default();
         let weights = ChannelWeights::default().as_map();
-        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified", None);
+        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified", None, None, None);
         assert!(response.results.is_empty());
         assert_eq!(response.total_candidates, 0);
     }
@@ -318,7 +348,7 @@ mod tests {
             make_fact("f2", "Bob prefers vanilla ice cream for dessert every day"),
             make_fact("f3", "Alice and Bob went to the park together last weekend"),
         ];
-        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified", None);
+        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified", None, None, None);
         assert!(!response.results.is_empty());
     }
 }

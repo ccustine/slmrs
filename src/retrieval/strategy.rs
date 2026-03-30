@@ -16,25 +16,32 @@ use regex::Regex;
 // Strategy presets - per query-type weight multipliers
 // ---------------------------------------------------------------------------
 
+/// SYNC: Python retrieval/strategy.py strategy_presets + spreading_activation multipliers
 fn strategy_presets() -> HashMap<&'static str, HashMap<&'static str, f64>> {
     let mut m = HashMap::new();
     m.insert("temporal", HashMap::from([
         ("semantic", 0.8), ("bm25", 1.5), ("entity_graph", 0.8), ("temporal", 2.0),
+        ("spreading_activation", 0.5),
     ]));
     m.insert("multi_hop", HashMap::from([
         ("semantic", 1.0), ("bm25", 0.8), ("entity_graph", 2.0), ("temporal", 0.5),
+        ("spreading_activation", 2.0),
     ]));
     m.insert("aggregation", HashMap::from([
         ("semantic", 1.2), ("bm25", 1.5), ("entity_graph", 1.0), ("temporal", 0.5),
+        ("spreading_activation", 0.8),
     ]));
     m.insert("opinion", HashMap::from([
         ("semantic", 1.8), ("bm25", 0.6), ("entity_graph", 0.8), ("temporal", 0.3),
+        ("spreading_activation", 0.5),
     ]));
     m.insert("factual", HashMap::from([
         ("semantic", 1.2), ("bm25", 1.4), ("entity_graph", 1.0), ("temporal", 0.6),
+        ("spreading_activation", 0.8),
     ]));
     m.insert("entity", HashMap::from([
         ("semantic", 1.0), ("bm25", 1.5), ("entity_graph", 1.2), ("temporal", 0.5),
+        ("spreading_activation", 1.0),
     ]));
     m.insert("general", HashMap::new());
     m

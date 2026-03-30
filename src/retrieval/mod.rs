@@ -27,4 +27,5 @@ pub mod fusion;
 pub mod bridge_discovery;
 pub mod reranker;
 pub mod agentic;
+pub mod spreading_activation;
 pub mod engine;

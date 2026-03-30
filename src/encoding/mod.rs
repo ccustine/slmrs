@@ -35,3 +35,4 @@ pub mod signal_inference;
 pub mod pipeline;
 pub mod context_generator;
 pub mod auto_linker;
+pub mod graph_analyzer;
