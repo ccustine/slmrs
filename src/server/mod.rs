@@ -41,6 +41,15 @@
 //!   GET  /api/compliance/audit      Audit trail
 //!   GET  /api/lifecycle/status      Lifecycle state distribution
 //!   POST /api/lifecycle/compact     Trigger compaction
+//!   GET  /api/v3/dashboard          V3.2 feature overview
+//!   GET  /api/v3/associations       Association edges
+//!   GET  /api/v3/associations/stats Association edge statistics
+//!   GET  /api/v3/consolidation/status  Consolidation config + core blocks
+//!   POST /api/v3/consolidation/trigger Trigger consolidation run
+//!   GET  /api/v3/auto-invoke/config Auto-invoke configuration
+//!   PUT  /api/v3/auto-invoke/config Update auto-invoke config
+//!   GET  /api/v3/core-memory        Core memory blocks
+//!   GET  /api/v3/temporal/status    Temporal validity status
 
 pub mod event_bus;
 pub mod routes;
@@ -52,7 +61,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use rust_embed::Embed;
 use tower_http::compression::CompressionLayer;
@@ -172,6 +181,16 @@ pub async fn start_server_with_engine(
         // Lifecycle
         .route("/api/lifecycle/status", get(routes::lifecycle::lifecycle_status))
         .route("/api/lifecycle/compact", post(routes::lifecycle::lifecycle_compact))
+        // V3.2 API
+        .route("/api/v3/dashboard", get(routes::v3_api::v3_dashboard))
+        .route("/api/v3/associations", get(routes::v3_api::get_associations))
+        .route("/api/v3/associations/stats", get(routes::v3_api::get_association_stats))
+        .route("/api/v3/consolidation/status", get(routes::v3_api::consolidation_status))
+        .route("/api/v3/consolidation/trigger", post(routes::v3_api::trigger_consolidation))
+        .route("/api/v3/auto-invoke/config", get(routes::v3_api::get_auto_invoke_config)
+            .put(routes::v3_api::set_auto_invoke_config))
+        .route("/api/v3/core-memory", get(routes::v3_api::get_core_memory))
+        .route("/api/v3/temporal/status", get(routes::v3_api::temporal_status))
         // SPA fallback - serve index.html for all non-API, non-asset paths
         .fallback(get(handler_spa_fallback))
         // Middleware (applied bottom-to-top)

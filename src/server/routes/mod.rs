@@ -13,5 +13,6 @@ pub mod profiles;
 pub mod stats;
 pub mod system;
 pub mod trust;
+pub mod v3_api;
 
 // Route handlers use `super::AppState` from the server module.
