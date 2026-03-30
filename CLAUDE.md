@@ -140,7 +140,7 @@ These Python modules have no Rust equivalent yet:
 - **Learning**: ML ranker (LightGBM), features, engagement, cross-project, 6+ more
 - **Trust**: trust gates, burst detection
 - **Compliance**: hash-chain audit, ABAC, scheduler
-- **Server**: dashboard frontend UI (backend REST routes are done), v3_api monitoring endpoints
+- **Server**: dashboard frontend UI (backend REST routes are done, including v3_api)
 - **Infra**: caching, webhooks
 - **Hooks**: auto_capture, rules engine
 - **Attribution**: mathematical DNA, signing, watermarking
