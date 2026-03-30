@@ -75,6 +75,13 @@ pub struct DaemonConnection {
 }
 
 impl DaemonConnection {
+    /// Consume the connection and return the raw read/write halves.
+    /// Used by the MCP shim to do raw bidirectional relay after sending
+    /// the McpSession upgrade message.
+    pub fn into_parts(self) -> (ReadHalf<UnixStream>, WriteHalf<UnixStream>) {
+        (self.read, self.write)
+    }
+
     /// Send a message to the daemon.
     pub async fn send(&mut self, msg: &ClientMessage) -> Result<()> {
         protocol::write_frame(&mut self.write, msg).await

@@ -1252,15 +1252,38 @@ pub async fn run_stdio() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Run an MCP server on an arbitrary async read/write stream.
+///
+/// Each call creates its own `SlmrsServer` (and thus its own `MemoryEngine`
+/// on first tool call). The engine is cheap to create - it just opens the
+/// shared SQLite database in WAL mode.
+///
+/// Used by the daemon to serve MCP clients that connect over Unix socket.
+pub async fn run_on_stream<R, W>(read: R, write: W) -> anyhow::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let service = SlmrsServer::new()
+        .serve((read, write))
+        .await
+        .inspect_err(|e| {
+            tracing::error!("MCP serve error on stream: {:?}", e);
+        })?;
+
+    service.waiting().await?;
+    Ok(())
+}
+
 /// Run MCP server in shim mode - forward all requests to the daemon.
 ///
-/// Instead of running a full MemoryEngine, this connects to the daemon
-/// over Unix domain socket and proxies MCP JSON-RPC messages. Falls back
-/// to `run_stdio()` if the daemon is not available.
+/// Connects to the daemon Unix socket, sends an `McpSession` upgrade
+/// message, then bidirectionally relays raw bytes between stdin/stdout
+/// and the socket. The daemon spawns an rmcp `SlmrsServer` on its end
+/// of the upgraded connection, so the shim is just a transparent pipe.
 pub async fn run_stdio_shim() -> anyhow::Result<()> {
     use crate::daemon::client;
-    use crate::daemon::protocol::{ClientMessage, DaemonMessage};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use crate::daemon::protocol::ClientMessage;
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1273,58 +1296,40 @@ pub async fn run_stdio_shim() -> anyhow::Result<()> {
 
     tracing::info!("Starting slmrs MCP shim (forwarding to daemon)");
 
+    // Connect and send the McpSession upgrade message
     let mut conn = client::connect().await?;
+    conn.send(&ClientMessage::McpSession).await?;
 
+    // Take the raw read/write halves from the connection
+    let (sock_read, sock_write) = conn.into_parts();
+
+    // Bidirectionally relay: stdin -> socket, socket -> stdout
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut reader = BufReader::new(stdin);
-    let mut line = String::new();
 
-    // MCP uses JSON-RPC over stdin/stdout, one JSON object per line
-    loop {
-        line.clear();
-        let bytes_read = reader.read_line(&mut line).await?;
-        if bytes_read == 0 {
-            break; // EOF - IDE closed the pipe
+    let mut sock_read = sock_read;
+    let mut sock_write = sock_write;
+
+    // stdin -> socket
+    let upstream = async {
+        let mut stdin = stdin;
+        tokio::io::copy(&mut stdin, &mut sock_write).await
+    };
+
+    // socket -> stdout
+    let downstream = async {
+        tokio::io::copy(&mut sock_read, &mut stdout).await
+    };
+
+    tokio::select! {
+        r = upstream => {
+            if let Err(e) = r {
+                tracing::debug!("stdin->socket relay ended: {}", e);
+            }
         }
-
-        let payload: serde_json::Value = match serde_json::from_str(line.trim()) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!("Invalid JSON from stdin: {}", e);
-                continue;
-            }
-        };
-
-        // Forward to daemon
-        let response = conn
-            .request(&ClientMessage::McpRequest { payload })
-            .await?;
-
-        match response {
-            DaemonMessage::McpResponse { payload } => {
-                let mut out = serde_json::to_vec(&payload)?;
-                out.push(b'\n');
-                stdout.write_all(&out).await?;
-                stdout.flush().await?;
-            }
-            DaemonMessage::Error { message } => {
-                tracing::error!("Daemon error: {}", message);
-                // Send JSON-RPC error back to IDE
-                let error_response = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "error": {
-                        "code": -32000,
-                        "message": message,
-                    }
-                });
-                let mut out = serde_json::to_vec(&error_response)?;
-                out.push(b'\n');
-                stdout.write_all(&out).await?;
-                stdout.flush().await?;
-            }
-            _ => {
-                tracing::warn!("Unexpected response from daemon");
+        r = downstream => {
+            if let Err(e) = r {
+                tracing::debug!("socket->stdout relay ended: {}", e);
             }
         }
     }

@@ -23,6 +23,12 @@ pub enum ClientMessage {
     /// Publish an event (e.g., TUI reporting its own writes).
     #[serde(rename = "publish_event")]
     PublishEvent { event: crate::server::event_bus::Event },
+
+    /// Upgrade this connection to raw MCP mode.
+    /// After the daemon receives this, the socket becomes a raw MCP
+    /// stdio transport (newline-delimited JSON-RPC) with no framing.
+    #[serde(rename = "mcp_session")]
+    McpSession,
 }
 
 /// Messages from the daemon to clients.

@@ -57,7 +57,8 @@ pub async fn listen(state: Arc<DaemonState>) -> Result<()> {
 
 /// Handle a single client connection.
 /// The first message determines the client type:
-/// - McpRequest -> MCP shim, enter request/response loop
+/// - McpSession -> upgrade to raw MCP transport, spawn rmcp server
+/// - McpRequest -> MCP shim (legacy), enter request/response loop
 /// - Subscribe -> Event subscriber (TUI), enter event streaming loop
 async fn handle_connection(
     stream: tokio::net::UnixStream,
@@ -73,6 +74,19 @@ async fn handle_connection(
         };
 
         match msg {
+            ClientMessage::McpSession => {
+                // Upgrade to raw MCP mode. From this point on, the socket
+                // carries newline-delimited JSON-RPC directly (no length
+                // prefix framing). We spawn an rmcp SlmrsServer on the
+                // stream, giving it its own MemoryEngine (cheap - just
+                // opens SQLite with WAL mode, shares the same DB file).
+                info!("Client upgrading to MCP session");
+                if let Err(e) = crate::mcp::server::run_on_stream(read, write).await {
+                    warn!("MCP session ended with error: {:#}", e);
+                }
+                return Ok(());
+            }
+
             ClientMessage::McpRequest { payload } => {
                 let response = handle_mcp_request(&state, payload).await;
                 protocol::write_frame(&mut write, &response).await?;
@@ -128,11 +142,15 @@ async fn handle_connection(
     }
 }
 
-/// Handle an MCP JSON-RPC request by delegating to the engine.
+/// Handle an MCP JSON-RPC request by delegating to the engine (legacy path).
+///
+/// This is the old request/response approach where each JSON-RPC message
+/// was wrapped in a ClientMessage frame. Kept for backward compatibility
+/// but new connections should use McpSession for raw MCP transport.
 async fn handle_mcp_request(
     _state: &DaemonState,
     payload: serde_json::Value,
 ) -> DaemonMessage {
-    // Echo back the payload for now - full MCP routing is in Task 8
+    // Echo back the payload - legacy path, not actively used
     DaemonMessage::McpResponse { payload }
 }
