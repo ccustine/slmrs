@@ -92,6 +92,7 @@ pub mod engine;
 pub mod server;
 pub mod mcp;
 pub mod cli;
+pub mod daemon;
 
 /// Full version string including git hash, dirty flag, and build timestamp.
 pub fn build_version() -> String {
