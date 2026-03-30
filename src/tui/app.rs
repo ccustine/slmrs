@@ -14,6 +14,7 @@ use super::status_bar;
 use super::theme;
 use super::views::recall::RecallView;
 use super::views::recent::RecentView;
+use super::views::search::SearchView;
 use super::views::triage::TriageView;
 use crate::config::SLMConfig;
 use crate::daemon::client::DaemonConnection;
@@ -60,6 +61,7 @@ pub struct App {
     pub sidebar_focused: bool,
     pub recent_view: RecentView,
     pub recall_view: RecallView,
+    pub search_view: SearchView,
     pub triage_view: TriageView,
     pub should_quit: bool,
 }
@@ -89,6 +91,7 @@ impl App {
             sidebar_focused: true,
             recent_view,
             recall_view: RecallView::new(),
+            search_view: SearchView::new(),
             triage_view: TriageView::new(),
             should_quit: false,
         })
@@ -116,12 +119,20 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyCode) {
-        // Recall input mode captures ALL keys (except Tab)
+        // Input mode captures ALL keys (except Tab) for views with text input
         if self.active_view == ActiveView::Recall && self.recall_view.input_focused {
             if key == KeyCode::Tab {
                 self.sidebar_focused = !self.sidebar_focused;
             } else {
                 self.recall_view.handle_key(key, &self.engine);
+            }
+            return;
+        }
+        if self.active_view == ActiveView::Search && self.search_view.input_focused {
+            if key == KeyCode::Tab {
+                self.sidebar_focused = !self.sidebar_focused;
+            } else {
+                self.search_view.handle_key(key, &self.engine);
             }
             return;
         }
@@ -174,6 +185,7 @@ impl App {
             match self.active_view {
                 ActiveView::Recent => self.recent_view.handle_key(key, &self.engine),
                 ActiveView::Recall => self.recall_view.handle_key(key, &self.engine),
+                ActiveView::Search => self.search_view.handle_key(key, &self.engine),
                 ActiveView::Triage => self.triage_view.handle_key(key, &self.engine),
                 _ => {
                     // Unimplemented views - Esc goes back to sidebar
@@ -224,6 +236,7 @@ impl App {
         match self.active_view {
             ActiveView::Recent => self.recent_view.render(frame, main),
             ActiveView::Recall => self.recall_view.render(frame, main),
+            ActiveView::Search => self.search_view.render(frame, main),
             ActiveView::Triage => self.triage_view.render(frame, main),
             _ => {
                 let placeholder = Paragraph::new(format!(
