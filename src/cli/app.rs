@@ -256,6 +256,7 @@ operating modes:
           retrieval quality, agentic multi-hop.
 
 quick start:
+  slm                         Launch the TUI (interactive terminal)
   slm warmup                  Download ONNX embedding model (~137MB)
   slm doctor                  Verify everything is configured correctly
   slm remember \"some fact\"    Store a memory
@@ -263,6 +264,13 @@ quick start:
   slm list -n 20              Show 20 most recent memories
   slm status                  Show system status
   slm dashboard               Start the web dashboard on port 8765
+
+daemon:
+  slm daemon start             Start the persistent daemon
+  slm daemon stop              Stop the running daemon
+  slm daemon status            Check daemon status
+  slm daemon install           Install as system service (launchd/systemd)
+  slm daemon uninstall         Remove system service
 
 examples:
   slm remember \"Project X uses PostgreSQL 16\" --tags \"project-x,db\"
@@ -279,6 +287,7 @@ examples:
   slm connect --list           Show IDE integration status
   slm connect cursor           Configure Cursor for MCP
   slm dashboard --port 9000    Start dashboard on custom port
+  slm daemon start             Start daemon in foreground
   slm mode set a               Switch to zero-LLM mode
   slm profile list             List memory profiles
   slm profile rename old new   Rename a profile

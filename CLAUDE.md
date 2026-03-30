@@ -46,6 +46,8 @@ The Rust module structure mirrors the Python package layout. Every `.rs` file ha
 | `engine` | `core/engine.py` | Unified store/recall orchestrator |
 | `server` | `server/api.py`, `server/ws.py`, `infra/event_bus.py` | Axum web dashboard, REST API, WebSocket, event bus |
 | `cli` | `cli/main.py`, `commands.py`, `json_output.py` | CLI (25 subcommands) |
+| `tui` | - | Ratatui TUI (18 views, command palette, help overlay) |
+| `daemon` | - | Persistent daemon (socket, service, MCP proxy) |
 
 ### Key Architecture Differences from Python
 
@@ -77,6 +79,26 @@ The `build.rs` script embeds git hash + dirty flag + build timestamp into the bi
 ## MCP Server
 
 The MCP server runs via `slmrs mcp` (stdio transport). Plugin configuration for Claude Code is in the `slmrs` local plugin at `~/.claude-shared/plugins/local/slmrs/`.
+
+## TUI
+
+The TUI launches when `slmrs` is run with no arguments in an interactive terminal. It connects to the daemon for live events and has direct SQLite access for reads/writes.
+
+Key bindings: `?` for help, `/` for command palette, `Tab` to toggle sidebar/main focus, `q` to quit.
+
+## Daemon
+
+The persistent daemon (`slmrs daemon start`) centralizes MCP server handling and event broadcasting.
+
+```
+slmrs daemon start       # Start in foreground
+slmrs daemon stop        # Stop running daemon
+slmrs daemon status      # Check status
+slmrs daemon install     # Install as system service (launchd/systemd)
+slmrs daemon uninstall   # Remove system service
+```
+
+MCP shims (`slmrs mcp`) auto-detect the daemon and forward requests. Falls back to standalone mode if daemon is unavailable.
 
 ## Operating Modes
 

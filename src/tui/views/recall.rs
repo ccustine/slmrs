@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 
 use crate::engine::MemoryEngine;
-use crate::models::RetrievalResult;
+use crate::models::{new_id, now_iso, FeedbackRecord, RetrievalResult};
 use crate::tui::theme;
 use crate::tui::widgets::detail_pane;
 
@@ -66,6 +66,48 @@ impl RecallView {
                         if idx >= self.results.len() && !self.results.is_empty() {
                             self.list_state.select(Some(self.results.len() - 1));
                         }
+                    }
+                }
+            }
+            KeyCode::Char('f') => {
+                // Record "relevant" feedback for selected result
+                if let Some(idx) = self.list_state.selected() {
+                    if let Some(result) = self.results.get(idx) {
+                        let record = FeedbackRecord {
+                            feedback_id: new_id(),
+                            profile_id: engine.profile_id.clone(),
+                            query: self.query.clone(),
+                            fact_id: result.fact.fact_id.clone(),
+                            feedback_type: "relevant".into(),
+                            dwell_time_ms: 0,
+                            timestamp: now_iso(),
+                        };
+                        let _ = engine.db.store_feedback_record(&record);
+                    }
+                }
+            }
+            KeyCode::Char('o') => {
+                // Report success outcome for selected result
+                // NOTE: store_action_outcome is not yet implemented on DatabaseManager,
+                // so we create the record but cannot persist it yet.
+                if let Some(idx) = self.list_state.selected() {
+                    if let Some(result) = self.results.get(idx) {
+                        let _outcome = crate::learning::outcome::OutcomeTracker::record_outcome(
+                            &engine.profile_id,
+                            &self.query,
+                            vec![result.fact.fact_id.clone()],
+                            crate::learning::outcome::OutcomeType::Success,
+                            std::collections::HashMap::new(),
+                        );
+                        // TODO: persist once engine.db.store_action_outcome() exists
+                    }
+                }
+            }
+            KeyCode::Char('y') => {
+                // Copy content to clipboard
+                if let Some(idx) = self.list_state.selected() {
+                    if let Some(result) = self.results.get(idx) {
+                        crate::tui::clipboard::copy(&result.fact.content);
                     }
                 }
             }

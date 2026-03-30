@@ -5,6 +5,7 @@
 //! event streaming.
 
 pub mod app;
+pub mod clipboard;
 pub mod command_palette;
 pub mod help;
 pub mod sidebar;
