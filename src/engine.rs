@@ -283,6 +283,17 @@ impl MemoryEngine {
             }
         }
 
+        // V3.2: Temporal validation (contradiction detection)
+        if self.config.temporal_validator.enabled {
+            let tv = encoding::temporal_validator::TemporalValidator::new(
+                &self.db,
+                self.config.temporal_validator.clone(),
+            );
+            for fact in &facts {
+                tv.validate_and_invalidate(fact, &self.profile_id);
+            }
+        }
+
         // Audit trail
         let audit = ComplianceAuditEntry {
             audit_id: new_id(),

@@ -36,3 +36,4 @@ pub mod pipeline;
 pub mod context_generator;
 pub mod auto_linker;
 pub mod graph_analyzer;
+pub mod temporal_validator;
