@@ -88,14 +88,30 @@ pub struct AppState {
 pub async fn start_server(port: u16) -> anyhow::Result<()> {
     let config = SLMConfig::load(None)?;
     let mut engine = MemoryEngine::initialize(config)?;
-
     let event_bus = Arc::new(EventBus::new(None));
     engine.set_event_bus(event_bus.clone());
 
+    start_server_with_engine(
+        Arc::new(tokio::sync::Mutex::new(engine)),
+        event_bus,
+        port,
+    ).await
+}
+
+/// Start the web server using a pre-built engine and event bus.
+///
+/// Used by the daemon to share a single engine across the socket listener
+/// and web dashboard. The standalone `slmrs dashboard` command uses
+/// `start_server()` which creates its own engine and calls this.
+pub async fn start_server_with_engine(
+    engine: Arc<tokio::sync::Mutex<MemoryEngine>>,
+    event_bus: Arc<EventBus>,
+    port: u16,
+) -> anyhow::Result<()> {
     let ws_manager = Arc::new(WsManager::new(event_bus.clone()));
 
     let state = Arc::new(AppState {
-        engine: Arc::new(tokio::sync::Mutex::new(engine)),
+        engine,
         event_bus,
         ws_manager,
     });

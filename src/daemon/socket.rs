@@ -12,11 +12,11 @@ use tracing::{info, warn, error};
 use super::client::socket_path;
 use super::protocol::{self, ClientMessage, DaemonMessage};
 use crate::engine::MemoryEngine;
-use crate::server::event_bus::{Event, EventBus};
+use crate::server::event_bus::EventBus;
 
 /// Shared daemon state accessible by all connection handlers.
 pub struct DaemonState {
-    pub engine: tokio::sync::Mutex<MemoryEngine>,
+    pub engine: Arc<tokio::sync::Mutex<MemoryEngine>>,
     pub event_bus: Arc<EventBus>,
 }
 

@@ -30,8 +30,10 @@ pub async fn run_daemon(web_port: u16) -> Result<()> {
     let event_bus = Arc::new(EventBus::new(None));
     engine.set_event_bus(event_bus.clone());
 
+    let engine = Arc::new(tokio::sync::Mutex::new(engine));
+
     let state = Arc::new(DaemonState {
-        engine: tokio::sync::Mutex::new(engine),
+        engine: engine.clone(),
         event_bus: event_bus.clone(),
     });
 
@@ -43,12 +45,25 @@ pub async fn run_daemon(web_port: u16) -> Result<()> {
         }
     });
 
+    // Start web dashboard on TCP (shares the same engine)
+    let web_engine = engine.clone();
+    let web_event_bus = event_bus.clone();
+    let web_handle = tokio::spawn(async move {
+        if let Err(e) = crate::server::start_server_with_engine(
+            web_engine, web_event_bus, web_port,
+        ).await {
+            tracing::error!("Web server error: {:#}", e);
+        }
+    });
+
     info!("Daemon ready - socket: {}, web: http://localhost:{}",
           socket_path().display(), web_port);
 
-    // Wait for socket task to complete (shouldn't happen normally)
-    // NOTE: Web server integration (start_server_with_state) comes in Task 6
-    socket_handle.await?;
+    // Wait for either task to complete (shouldn't happen normally)
+    tokio::select! {
+        _ = socket_handle => { info!("Socket listener exited"); }
+        _ = web_handle => { info!("Web server exited"); }
+    }
 
     // Cleanup
     let _ = std::fs::remove_file(pid_path());
