@@ -22,6 +22,53 @@ fn main() {
         return;
     }
 
+    // Daemon subcommand - async runtime needed for 'start'
+    if let Command::Daemon { ref action, port } = cli.command {
+        match action.as_str() {
+            "start" => {
+                let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+                if let Err(e) = rt.block_on(slmrs::daemon::server::run_daemon(port)) {
+                    eprintln!("Daemon error: {:#}", e);
+                    process::exit(1);
+                }
+                return;
+            }
+            "stop" => {
+                if let Err(e) = slmrs::daemon::server::stop_daemon() {
+                    eprintln!("Error: {:#}", e);
+                    process::exit(1);
+                }
+                return;
+            }
+            "status" => {
+                if let Err(e) = slmrs::daemon::server::daemon_status() {
+                    eprintln!("Error: {:#}", e);
+                    process::exit(1);
+                }
+                return;
+            }
+            "logs" => {
+                let log_path = dirs::home_dir()
+                    .expect("home dir")
+                    .join(".slmrs/daemon.log");
+                if log_path.exists() {
+                    let _ = std::process::Command::new("tail")
+                        .args(["-f", "-n", "50"])
+                        .arg(&log_path)
+                        .status();
+                } else {
+                    eprintln!("No daemon log found at {}", log_path.display());
+                    process::exit(1);
+                }
+                return;
+            }
+            other => {
+                eprintln!("Unknown daemon action: {}. Use: start, stop, status, install, uninstall, logs", other);
+                process::exit(1);
+            }
+        }
+    }
+
     // Build shared context (loads config, opens DB)
     let mut ctx = match CmdCtx::new(cli.profile.as_deref()) {
         Ok(c) => c,
@@ -100,6 +147,7 @@ fn main() {
         Command::Dashboard { port } => commands::cmd_dashboard(&ctx, port),
 
         Command::Mcp => unreachable!(), // handled above
+        Command::Daemon { .. } => unreachable!(), // handled above
     };
 
     if let Err(e) = result {

@@ -4,6 +4,7 @@
 //! via Unix domain socket to forward requests. The TUI connects for event
 //! streaming only. The web dashboard is served over TCP/HTTP.
 
-pub mod protocol;
 pub mod client;
+pub mod protocol;
+pub mod server;
 pub mod socket;

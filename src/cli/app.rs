@@ -219,6 +219,17 @@ pub enum Command {
         port: u16,
     },
 
+    /// Persistent daemon management
+    Daemon {
+        /// Action: start, stop, status, install, uninstall, logs
+        #[arg(default_value = "status")]
+        action: String,
+
+        /// Web dashboard port (for 'start' action)
+        #[arg(long, default_value = "8765")]
+        port: u16,
+    },
+
     /// Manage Claude Code hooks for invisible memory injection
     ///
     /// Python source: hooks/claude_code_hooks.py -> install_hooks, remove_hooks, check_status
