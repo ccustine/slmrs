@@ -12,10 +12,16 @@ use slmrs::cli::commands::{self, CmdCtx};
 fn main() {
     let cli = SlmCli::parse();
 
-    // MCP subcommand delegates to the MCP server module (separate codepath)
+    // MCP subcommand - try shim mode first if daemon is running
     if matches!(cli.command, Command::Mcp) {
         let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
-        if let Err(e) = rt.block_on(slmrs::mcp::server::run_stdio()) {
+        if let Err(e) = rt.block_on(async {
+            if slmrs::daemon::client::is_daemon_running().await {
+                slmrs::mcp::server::run_stdio_shim().await
+            } else {
+                slmrs::mcp::server::run_stdio().await
+            }
+        }) {
             eprintln!("MCP server error: {:#}", e);
             process::exit(1);
         }
@@ -42,6 +48,20 @@ fn main() {
             }
             "status" => {
                 if let Err(e) = slmrs::daemon::server::daemon_status() {
+                    eprintln!("Error: {:#}", e);
+                    process::exit(1);
+                }
+                return;
+            }
+            "install" => {
+                if let Err(e) = slmrs::daemon::service::install() {
+                    eprintln!("Error: {:#}", e);
+                    process::exit(1);
+                }
+                return;
+            }
+            "uninstall" => {
+                if let Err(e) = slmrs::daemon::service::uninstall() {
                     eprintln!("Error: {:#}", e);
                     process::exit(1);
                 }
