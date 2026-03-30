@@ -5,6 +5,7 @@
 //! event streaming.
 
 pub mod app;
+pub mod sidebar;
 pub mod theme;
 pub mod views;
 pub mod widgets;

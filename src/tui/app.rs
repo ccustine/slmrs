@@ -9,6 +9,7 @@ use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use std::time::Duration;
 
+use super::sidebar::Sidebar;
 use super::theme;
 use crate::config::SLMConfig;
 use crate::daemon::client::DaemonConnection;
@@ -51,7 +52,7 @@ pub struct App {
     pub engine: MemoryEngine,
     pub daemon_conn: Option<DaemonConnection>,
     pub active_view: ActiveView,
-    pub sidebar_index: usize,
+    pub sidebar: Sidebar,
     pub should_quit: bool,
 }
 
@@ -73,7 +74,7 @@ impl App {
             engine,
             daemon_conn,
             active_view: ActiveView::Recent,
-            sidebar_index: 0,
+            sidebar: Sidebar::new(),
             should_quit: false,
         })
     }
@@ -102,6 +103,21 @@ impl App {
     fn handle_key(&mut self, key: KeyCode) {
         match key {
             KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('j') | KeyCode::Down => self.sidebar.next(),
+            KeyCode::Char('k') | KeyCode::Up => self.sidebar.previous(),
+            KeyCode::Enter => {
+                if let Some(view) = self.sidebar.select() {
+                    self.active_view = view;
+                }
+            }
+            KeyCode::Char('l') | KeyCode::Right => self.sidebar.expand(),
+            KeyCode::Char('h') | KeyCode::Left => self.sidebar.collapse(),
+            KeyCode::Char(c) if c.is_ascii_digit() => {
+                let num = c.to_digit(10).unwrap() as usize;
+                if num >= 1 && num <= 5 {
+                    self.sidebar.jump_to_section(num);
+                }
+            }
             KeyCode::Char('?') => {} // TODO: help overlay
             _ => {}
         }
@@ -111,7 +127,7 @@ impl App {
         // Will be implemented when views are added
     }
 
-    fn render(&self, frame: &mut Frame) {
+    fn render(&mut self, frame: &mut Frame) {
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
@@ -130,11 +146,8 @@ impl App {
             Paragraph::new(" slmrs ").style(Style::new().fg(theme::BG).bg(theme::BLUE));
         frame.render_widget(header_text, header);
 
-        // Sidebar placeholder
-        let sidebar_block = Block::bordered()
-            .border_style(Style::new().fg(theme::BORDER))
-            .style(Style::new().bg(theme::BG));
-        frame.render_widget(sidebar_block, sidebar);
+        // Sidebar
+        self.sidebar.render(frame, sidebar, self.active_view);
 
         // Main panel placeholder
         let main_block = Block::bordered()
