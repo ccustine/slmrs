@@ -37,7 +37,7 @@
 
 use std::collections::HashMap;
 
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::config::ConsolidationConfig;
 use crate::encoding::auto_linker::AutoLinker;
@@ -101,6 +101,7 @@ pub struct AssociationResult {
 pub struct ConsolidationEngine<'a> {
     db: &'a DatabaseManager,
     config: ConsolidationConfig,
+    #[allow(dead_code)]
     mode: String,
     store_count: usize,
 }

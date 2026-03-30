@@ -32,7 +32,7 @@
 //!   /api/v3/recall/trace    -> uses WorkerPool
 //!   /api/v3/learning/*      -> depends on learning/signals.py, consolidation_worker.py
 
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
