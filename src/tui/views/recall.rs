@@ -67,8 +67,13 @@ impl RecallView {
             return;
         }
 
-        let rt = tokio::runtime::Handle::current();
-        match rt.block_on(engine.recall(&self.query, 10)) {
+        // block_in_place allows blocking within an async runtime without
+        // panicking (unlike block_on which can't nest).
+        let result = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(engine.recall(&self.query, 10))
+        });
+
+        match result {
             Ok(result) => {
                 self.results = result.response.results;
                 if !self.results.is_empty() {
@@ -82,7 +87,7 @@ impl RecallView {
         }
     }
 
-    fn next_result(&mut self) {
+    pub fn next_result(&mut self) {
         if self.results.is_empty() {
             return;
         }
@@ -90,7 +95,7 @@ impl RecallView {
         self.list_state.select(Some((i + 1) % self.results.len()));
     }
 
-    fn prev_result(&mut self) {
+    pub fn prev_result(&mut self) {
         if self.results.is_empty() {
             return;
         }

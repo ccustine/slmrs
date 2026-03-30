@@ -49,7 +49,7 @@ impl RecentView {
         }
     }
 
-    fn next(&mut self) {
+    pub fn next(&mut self) {
         if self.facts.is_empty() {
             return;
         }
@@ -57,7 +57,7 @@ impl RecentView {
         self.list_state.select(Some((i + 1) % self.facts.len()));
     }
 
-    fn prev(&mut self) {
+    pub fn prev(&mut self) {
         if self.facts.is_empty() {
             return;
         }

@@ -204,7 +204,7 @@ impl Sidebar {
     }
 
     /// Render the sidebar.
-    pub fn render(&mut self, frame: &mut ratatui::Frame, area: Rect, active_view: ActiveView) {
+    pub fn render(&mut self, frame: &mut ratatui::Frame, area: Rect, active_view: ActiveView, focused: bool) {
         let items: Vec<ListItem> = self.flat_items.iter().map(|flat| {
             match flat {
                 FlatItem::Section(si) => {
@@ -234,9 +234,20 @@ impl Sidebar {
             }
         }).collect();
 
+        let border_color = if focused { theme::BLUE } else { theme::BORDER };
+        let highlight = if focused {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::new().fg(theme::MUTED)
+        };
+
         let list = List::new(items)
-            .block(Block::default().style(Style::new().bg(theme::BG)))
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
+            .block(
+                Block::bordered()
+                    .border_style(Style::new().fg(border_color))
+                    .style(Style::new().bg(theme::BG))
+            )
+            .highlight_style(highlight);
 
         frame.render_stateful_widget(list, area, &mut self.list_state);
     }

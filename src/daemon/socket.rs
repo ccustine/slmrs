@@ -130,7 +130,7 @@ async fn handle_connection(
 
 /// Handle an MCP JSON-RPC request by delegating to the engine.
 async fn handle_mcp_request(
-    state: &DaemonState,
+    _state: &DaemonState,
     payload: serde_json::Value,
 ) -> DaemonMessage {
     // Echo back the payload for now - full MCP routing is in Task 8

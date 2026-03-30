@@ -88,7 +88,7 @@ impl TriageView {
         });
     }
 
-    fn advance(&mut self) {
+    pub fn advance(&mut self) {
         self.completed += 1;
         if self.current + 1 < self.facts.len() {
             self.current += 1;

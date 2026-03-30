@@ -57,6 +57,7 @@ pub struct App {
     pub daemon_conn: Option<DaemonConnection>,
     pub active_view: ActiveView,
     pub sidebar: Sidebar,
+    pub sidebar_focused: bool,
     pub recent_view: RecentView,
     pub recall_view: RecallView,
     pub triage_view: TriageView,
@@ -85,6 +86,7 @@ impl App {
             daemon_conn,
             active_view: ActiveView::Recent,
             sidebar: Sidebar::new(),
+            sidebar_focused: true,
             recent_view,
             recall_view: RecallView::new(),
             triage_view: TriageView::new(),
@@ -114,75 +116,72 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyCode) {
-        // Global quit
-        if key == KeyCode::Char('q') {
-            self.should_quit = true;
+        // Recall input mode captures ALL keys (except Tab)
+        if self.active_view == ActiveView::Recall && self.recall_view.input_focused {
+            if key == KeyCode::Tab {
+                self.sidebar_focused = !self.sidebar_focused;
+            } else {
+                self.recall_view.handle_key(key, &self.engine);
+            }
             return;
         }
 
-        // Delegate to active view first - views consume their own keys
-        match self.active_view {
-            ActiveView::Recent => {
-                match key {
-                    KeyCode::Char('j') | KeyCode::Down
-                    | KeyCode::Char('k') | KeyCode::Up
-                    | KeyCode::Char('R') => {
-                        self.recent_view.handle_key(key, &self.engine);
-                        return;
-                    }
-                    _ => {}
-                }
+        // Global keys (work regardless of focus)
+        match key {
+            KeyCode::Char('q') => {
+                self.should_quit = true;
+                return;
             }
-            ActiveView::Recall => {
-                if self.recall_view.input_focused {
-                    self.recall_view.handle_key(key, &self.engine);
+            KeyCode::Tab => {
+                self.sidebar_focused = !self.sidebar_focused;
+                return;
+            }
+            KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                // 1-5 jumps to sidebar section, but only when sidebar is focused
+                // or no view is actively consuming input
+                if self.sidebar_focused {
+                    let num = c.to_digit(10).unwrap() as usize;
+                    if num <= 5 {
+                        self.sidebar.jump_to_section(num);
+                    }
                     return;
                 }
-                match key {
-                    KeyCode::Char('i') | KeyCode::Char('t') => {
-                        self.recall_view.handle_key(key, &self.engine);
-                        return;
-                    }
-                    KeyCode::Char('j') | KeyCode::Down
-                    | KeyCode::Char('k') | KeyCode::Up if !self.recall_view.results.is_empty() => {
-                        self.recall_view.handle_key(key, &self.engine);
-                        return;
-                    }
-                    _ => {}
-                }
-            }
-            ActiveView::Triage => {
-                match key {
-                    KeyCode::Char('r') | KeyCode::Char('i') | KeyCode::Char('p')
-                    | KeyCode::Char('s') | KeyCode::Char('d') => {
-                        self.triage_view.handle_key(key, &self.engine);
-                        return;
-                    }
-                    _ => {}
-                }
+                // Otherwise let it fall through to the active view
             }
             _ => {}
         }
 
-        // Sidebar navigation
-        match key {
-            KeyCode::Char('j') | KeyCode::Down => self.sidebar.next(),
-            KeyCode::Char('k') | KeyCode::Up => self.sidebar.previous(),
-            KeyCode::Enter => {
-                if let Some(view) = self.sidebar.select() {
-                    self.switch_view(view);
+        if self.sidebar_focused {
+            // Sidebar navigation
+            match key {
+                KeyCode::Char('j') | KeyCode::Down => self.sidebar.next(),
+                KeyCode::Char('k') | KeyCode::Up => self.sidebar.previous(),
+                KeyCode::Enter => {
+                    if let Some(view) = self.sidebar.select() {
+                        self.switch_view(view);
+                        self.sidebar_focused = false; // auto-focus main panel
+                    }
+                }
+                KeyCode::Char('l') | KeyCode::Right => {
+                    // Expand section, or if on a leaf item, switch focus to main
+                    self.sidebar.expand();
+                }
+                KeyCode::Char('h') | KeyCode::Left => self.sidebar.collapse(),
+                _ => {}
+            }
+        } else {
+            // Main panel - delegate everything to the active view
+            match self.active_view {
+                ActiveView::Recent => self.recent_view.handle_key(key, &self.engine),
+                ActiveView::Recall => self.recall_view.handle_key(key, &self.engine),
+                ActiveView::Triage => self.triage_view.handle_key(key, &self.engine),
+                _ => {
+                    // Unimplemented views - Esc goes back to sidebar
+                    if key == KeyCode::Esc {
+                        self.sidebar_focused = true;
+                    }
                 }
             }
-            KeyCode::Char('l') | KeyCode::Right => self.sidebar.expand(),
-            KeyCode::Char('h') | KeyCode::Left => self.sidebar.collapse(),
-            KeyCode::Char(c) if c.is_ascii_digit() => {
-                let num = c.to_digit(10).unwrap() as usize;
-                if num >= 1 && num <= 5 {
-                    self.sidebar.jump_to_section(num);
-                }
-            }
-            KeyCode::Char('?') => {} // TODO: help overlay
-            _ => {}
         }
     }
 
@@ -218,8 +217,8 @@ impl App {
             Paragraph::new(" slmrs ").style(Style::new().fg(theme::BG).bg(theme::BLUE));
         frame.render_widget(header_text, header);
 
-        // Sidebar
-        self.sidebar.render(frame, sidebar, self.active_view);
+        // Sidebar (highlight border when focused)
+        self.sidebar.render(frame, sidebar, self.active_view, self.sidebar_focused);
 
         // Main panel - render active view
         match self.active_view {
