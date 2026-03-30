@@ -2,10 +2,27 @@
 //!
 //! Python source: hooks/auto_invoker.py
 //!
-//! AutoInvoker           -> class AutoInvoker
-//! invoke()              -> invoke() (multi-signal scoring)
-//! get_session_context() -> get_session_context()
-//! get_query_context()   -> get_query_context()
+//! AutoInvoker              -> class AutoInvoker (hooks/auto_invoker.py)
+//! invoke()                 -> AutoInvoker.invoke()
+//! get_session_context()    -> AutoInvoker.get_session_context()
+//! get_query_context()      -> AutoInvoker.get_query_context()
+//! get_candidates()         -> AutoInvoker._get_candidates()
+//! compute_signals()        -> AutoInvoker._compute_signals()
+//! compute_recency()        -> AutoInvoker._compute_recency()
+//! compute_frequency()      -> AutoInvoker._compute_frequency()
+//! compute_trust()          -> AutoInvoker._compute_trust()
+//! combine_signals()        -> AutoInvoker._combine_signals()
+//! enrich_result()          -> AutoInvoker._enrich_result()
+//! format_for_injection()   -> AutoInvoker.format_for_injection()
+//!
+//! SYNC constants (via AutoInvokeConfig in core/config.py):
+//!   4-signal weights:  similarity=0.40, recency=0.25, frequency=0.20, trust=0.15
+//!   Mode A weights:    similarity=0.00, recency=0.40, frequency=0.35, trust=0.25
+//!   ACT-R weights:     similarity=0.40, base_level=0.35, trust=0.25
+//!   FOK threshold:     0.12 (SYNAPSE tau_gate)
+//!   Recency formula:   exp(-0.01 * seconds_since_last_access)
+//!   Recency cold start: 0.1
+//!   Frequency formula: log1p(count) / log1p(max_count)
 //!
 //! Drop-in replacement for AutoRecall. Surfaces memories automatically
 //! when context triggers them, using 4-signal (or 3-signal ACT-R) scoring.
@@ -184,7 +201,7 @@ impl<'a> AutoInvoker<'a> {
     /// Recency from fact_access_log.MAX(accessed_at).
     ///
     /// Python source: AutoInvoker._compute_recency()
-    /// Formula: exp(-0.01 * seconds_since_last_access)
+    /// SYNC: formula exp(-0.01 * seconds) and cold start default 0.1 must match Python
     fn compute_recency(&self, fact_id: &str) -> f64 {
         match self.db.get_latest_access_time(fact_id) {
             Ok(Some(accessed_at)) => {

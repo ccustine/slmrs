@@ -2,14 +2,23 @@
 //!
 //! Python source: encoding/temporal_validator.py
 //!
-//! TemporalValidator            -> class TemporalValidator
-//! validate_and_invalidate()    -> validate_and_invalidate()
-//! detect_contradiction()       -> detect_contradiction()
-//! invalidate_fact()            -> invalidate_fact()
-//! is_temporally_valid()        -> is_temporally_valid()
+//! TemporalValidator            -> class TemporalValidator (encoding/temporal_validator.py)
+//! validate_and_invalidate()    -> TemporalValidator.validate_and_invalidate()
+//! detect_contradictions()      -> TemporalValidator.detect_contradiction()
+//! invalidate_fact()            -> TemporalValidator.invalidate_fact()
+//! is_temporally_valid()        -> TemporalValidator.is_temporally_valid()
+//! entity_based_candidates()    -> TemporalValidator._entity_based_candidates()
+//! detect_negation_contradiction() -> (inline heuristic, Python uses sheaf + LLM)
 //!
-//! Implements full bi-temporal validity tracking with 4 timestamps.
-//! Contradiction detection via sheaf cohomology (Mode A) or LLM (Mode B/C).
+//! SYNC constants:
+//!   EXPIRATION_TRUST_PENALTY = -0.2  -> TemporalValidator.EXPIRATION_TRUST_PENALTY
+//!   Config defaults                  -> TemporalValidatorConfig in core/config.py
+//!   NEGATION_MARKERS                 -> (Rust heuristic, Python uses sheaf coboundary)
+//!
+//! Implements full bi-temporal validity tracking with 4 timestamps:
+//!   valid_from, valid_until (event time), system_created_at, system_expired_at (transaction time)
+//! Contradiction detection via entity overlap + negation markers (Mode A).
+//! Mode B/C LLM verification not yet ported (uses sheaf pre-filter + LLM in Python).
 //!
 //! NEVER imports engine.rs (Rule 06).
 //! Receives components via constructor.
@@ -271,7 +280,8 @@ fn detect_negation_contradiction(content_a: &str, content_b: &str) -> Option<f64
         return None; // Not enough shared context
     }
 
-    // Negation markers
+    // SYNC: negation markers - Rust heuristic for Mode A contradiction detection.
+    // Python uses sheaf coboundary norm (_sheaf_contradiction) or LLM (_llm_contradiction).
     const NEGATION_MARKERS: &[&str] = &[
         " not ", " no longer ", " isn't ", " doesn't ", " don't ",
         " won't ", " can't ", " never ", " stopped ", " quit ",

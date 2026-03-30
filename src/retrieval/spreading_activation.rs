@@ -6,10 +6,12 @@
 //! Pure math -- no LLM calls at query time. With M=7, T=3 the
 //! computation is ~21 neighbor lookups.
 //!
-//! SpreadingActivation       -> class SpreadingActivation
-//! SpreadingActivationConfig -> @dataclass SpreadingActivationConfig
-//! search()                  -> search()
-//! propagate()               -> _propagate() (5-step SYNAPSE)
+//! SpreadingActivationChannel -> class SpreadingActivation (retrieval/spreading_activation.py)
+//! SpreadingActivationConfig  -> @dataclass SpreadingActivationConfig
+//! UnifiedGraph               -> (inline in Python via _get_unified_neighbors SQL)
+//! search()                   -> SpreadingActivation.search()
+//! propagate()                -> SpreadingActivation._propagate() (5-step SYNAPSE)
+//! fok_check()                -> SpreadingActivation._fok_check()
 //!
 //! Unlike Python, this takes pre-loaded edge data (no DB at query time).
 //! The retrieval engine loads edges before calling search().
@@ -46,16 +48,18 @@ pub struct SpreadingActivationConfig {
     pub enabled: bool,
 }
 
+/// SYNC: all defaults must match Python SpreadingActivationConfig in
+/// retrieval/spreading_activation.py
 impl Default for SpreadingActivationConfig {
     fn default() -> Self {
         Self {
-            alpha: 1.0,
-            delta: 0.5,
-            spreading_factor: 0.8,
-            theta: 0.5,
-            top_m: 7,
-            max_iterations: 3,
-            tau_gate: 0.12,
+            alpha: 1.0,           // SYNC: alpha in SpreadingActivationConfig
+            delta: 0.5,           // SYNC: delta in SpreadingActivationConfig
+            spreading_factor: 0.8, // SYNC: spreading_factor (S) in SpreadingActivationConfig
+            theta: 0.5,           // SYNC: theta in SpreadingActivationConfig
+            top_m: 7,             // SYNC: top_m (M) in SpreadingActivationConfig
+            max_iterations: 3,    // SYNC: max_iterations (T) in SpreadingActivationConfig
+            tau_gate: 0.12,       // SYNC: tau_gate (FOK) in SpreadingActivationConfig
             enabled: true,
         }
     }

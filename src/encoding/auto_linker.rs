@@ -2,10 +2,11 @@
 //!
 //! Python source: encoding/auto_linker.py
 //!
-//! AutoLinker         -> class AutoLinker
-//! link_new_fact()    -> link_new_fact() - cosine scan, create edges
-//! strengthen_co_access() -> strengthen_co_access() - Hebbian +0.05
-//! decay_unused()     -> decay_unused() - exponential weight decay
+//! AutoLinker              -> class AutoLinker (encoding/auto_linker.py)
+//! link_new_fact()         -> AutoLinker.link_new_fact()
+//! strengthen_co_access()  -> AutoLinker.strengthen_co_access()
+//! decay_unused()          -> AutoLinker.decay_unused()
+//! cosine_similarity()     -> (uses numpy in Python, inline in Rust)
 //!
 //! Creates association_edges ONLY (never writes to graph_edges - Rule 13).
 //! Disabled when no embeddings are available.
@@ -15,11 +16,15 @@ use tracing::debug;
 use crate::models::*;
 use crate::storage::database::DatabaseManager;
 
-/// SYNC: Python AutoLinker class constants
+/// SYNC: must match AutoLinker.SIMILARITY_THRESHOLD in Python encoding/auto_linker.py
 pub const SIMILARITY_THRESHOLD: f64 = 0.7;
+/// SYNC: must match AutoLinker.HEBBIAN_INCREMENT in Python encoding/auto_linker.py
 pub const HEBBIAN_INCREMENT: f64 = 0.05;
+/// SYNC: must match AutoLinker.MAX_LINKS_PER_FACT in Python encoding/auto_linker.py
 pub const MAX_LINKS_PER_FACT: usize = 10;
+/// SYNC: must match AutoLinker.DECAY_RATE in Python encoding/auto_linker.py
 pub const DECAY_RATE: f64 = 0.01;
+/// SYNC: must match AutoLinker.DECAY_MIN_WEIGHT in Python encoding/auto_linker.py
 pub const DECAY_MIN_WEIGHT: f64 = 0.05;
 
 /// A-MEM automatic edge creation between related facts.

@@ -6,11 +6,17 @@
 //! providing a secondary searchable signal and helps consolidation
 //! understand memory relationships.
 //!
-//! ContextGenerator  -> class ContextGenerator
-//! ContextResult     -> @dataclass ContextResult
-//! generate()        -> generate()
-//! rules_based()     -> _rules_based()
-//! llm_based()       -> _llm_based()
+//! ContextGenerator  -> class ContextGenerator (encoding/context_generator.py)
+//! ContextResult     -> @dataclass ContextResult (encoding/context_generator.py)
+//! generate()        -> ContextGenerator.generate()
+//! rules_based()     -> ContextGenerator._rules_based()
+//! llm_based()       -> ContextGenerator._llm_based()
+//!
+//! SYNC constants:
+//!   type_labels map      -> _rules_based() type_labels dict
+//!   signal_labels map    -> _rules_based() signal_labels dict
+//!   STOP_WORDS           -> _rules_based() stop set
+//!   LLM prompt template  -> _llm_based() prompt string
 //!
 //! NEVER imports engine.rs (Rule 06).
 //! Receives LLM backbone via constructor, not engine.
@@ -112,6 +118,7 @@ impl<'a> ContextGenerator<'a> {
             .cloned()
             .collect();
 
+        /// SYNC: must match stop set in Python _rules_based()
         const STOP_WORDS: &[&str] = &[
             "this", "that", "with", "from", "about",
             "which", "their", "there", "would", "could", "should",

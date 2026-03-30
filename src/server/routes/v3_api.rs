@@ -2,6 +2,16 @@
 //!
 //! Python source: server/routes/v3_api.py
 //!
+//! v3_dashboard()           -> v3_api.dashboard() (server/routes/v3_api.py)
+//! get_associations()       -> (no direct Python equiv, reads association_edges)
+//! get_association_stats()  -> (no direct Python equiv, aggregates association_edges)
+//! consolidation_status()   -> v3_api.get_consolidation_status() (partial)
+//! trigger_consolidation()  -> v3_api.run_consolidation()
+//! get_auto_invoke_config() -> v3_api.get_auto_recall_config()
+//! set_auto_invoke_config() -> v3_api.set_auto_recall_config()
+//! get_core_memory()        -> (reads core_memory_blocks table)
+//! temporal_status()        -> (reads fact_temporal_validity table)
+//!
 //! Routes:
 //!   GET  /api/v3/dashboard              -> v3_dashboard (v3.2 overview)
 //!   GET  /api/v3/associations           -> get_associations
@@ -12,6 +22,15 @@
 //!   PUT  /api/v3/auto-invoke/config     -> set_auto_invoke_config
 //!   GET  /api/v3/core-memory            -> get_core_memory
 //!   GET  /api/v3/temporal/status        -> temporal_status
+//!
+//! Not ported from Python v3_api.py (depend on unported modules):
+//!   /api/v3/mode/set        -> uses WorkerPool (Python subprocess infra)
+//!   /api/v3/provider/*      -> provider testing (httpx connectivity checks)
+//!   /api/v3/ollama/status   -> Ollama status check
+//!   /api/v3/auto-capture/*  -> depends on hooks/rules_engine.py
+//!   /api/v3/ide/*           -> depends on hooks/ide_connector.py
+//!   /api/v3/recall/trace    -> uses WorkerPool
+//!   /api/v3/learning/*      -> depends on learning/signals.py, consolidation_worker.py
 
 use axum::extract::{Query, State};
 use axum::Json;

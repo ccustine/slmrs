@@ -2,9 +2,26 @@
 //!
 //! Python source: core/consolidation_engine.py
 //!
-//! ConsolidationEngine    -> class ConsolidationEngine
-//! consolidate()          -> consolidate() (6-step cycle)
-//! compile_core_blocks()  -> compile_core_blocks_mode_a()
+//! ConsolidationEngine        -> class ConsolidationEngine (core/consolidation_engine.py)
+//! consolidate()              -> ConsolidationEngine.consolidate()
+//! increment_store_count()    -> ConsolidationEngine.increment_store_count()
+//! get_core_memory()          -> ConsolidationEngine.get_core_memory()
+//! step1_compress()           -> ConsolidationEngine._step1_compress() (stub for Mode A)
+//! step2_compile_blocks()     -> ConsolidationEngine._step2_compile_blocks()
+//!   compile_core_blocks_mode_a() -> ConsolidationEngine.compile_core_blocks_mode_a()
+//! step3_promote()            -> ConsolidationEngine._step3_promote()
+//! step4_decay_edges()        -> ConsolidationEngine._step4_decay_edges()
+//! step5_recompute_graph()    -> ConsolidationEngine._step5_recompute_graph()
+//! step6_derive_associations() -> ConsolidationEngine._step6_derive_associations()
+//!
+//! SYNC constants:
+//!   Config defaults             -> ConsolidationConfig in core/config.py
+//!   Block types                 -> core_memory_blocks CHECK constraint in schema_v32.py
+//!   step_count_trigger = 50     -> ConsolidationConfig.step_count_trigger
+//!   block_char_limit = 500      -> ConsolidationConfig.block_char_limit
+//!   promotion_min_access = 3    -> ConsolidationConfig.promotion_min_access
+//!   promotion_min_trust = 0.5   -> ConsolidationConfig.promotion_min_trust
+//!   decay_days_threshold = 30   -> ConsolidationConfig.decay_days_threshold
 //!
 //! Letta-inspired 6-step consolidation cycle:
 //!   1. Compress - deduplicate near-identical facts (stub for Mode A)

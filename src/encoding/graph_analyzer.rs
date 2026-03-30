@@ -2,14 +2,21 @@
 //!
 //! Python source: core/graph_analyzer.py
 //!
-//! GraphAnalyzer          -> class GraphAnalyzer
-//! compute_pagerank()     -> compute_pagerank() (iterative power method, no networkx)
-//! detect_communities()   -> detect_communities() (Label Propagation)
-//! compute_and_store()    -> compute_and_store()
+//! GraphAnalyzer              -> class GraphAnalyzer (core/graph_analyzer.py)
+//! compute_and_store()        -> GraphAnalyzer.compute_and_store()
+//! compute_pagerank()         -> GraphAnalyzer.compute_pagerank() (uses nx.pagerank in Python)
+//! detect_communities()       -> GraphAnalyzer.detect_communities() (uses nx.label_propagation_communities)
+//! compute_degree_centrality() -> GraphAnalyzer._compute_degree_centrality() (uses nx.degree_centrality)
+//! build_graph()              -> GraphAnalyzer._build_networkx_graph()
+//!
+//! SYNC constants:
+//!   PageRank alpha = 0.85    -> nx.pagerank(alpha=0.85) default
+//!   Label Propagation        -> nx.algorithms.community.label_propagation_communities
 //!
 //! Reads BOTH graph_edges and association_edges for the full graph picture.
 //! Stores results in fact_importance table.
 //! Called during consolidation (Phase 5), not at query time.
+//! Uses iterative power method instead of networkx (no external dependency).
 
 use std::collections::{HashMap, HashSet};
 
@@ -164,7 +171,7 @@ impl<'a> GraphAnalyzer<'a> {
 /// Implements the same algorithm as networkx.pagerank:
 /// PR(i) = (1-alpha)/N + alpha * SUM(PR(j) * w_ji / out_degree(j))
 ///
-/// alpha = damping factor (0.85 is standard).
+/// SYNC: alpha = 0.85 matches nx.pagerank default and Python GraphAnalyzer.compute_pagerank(alpha=0.85)
 pub fn compute_pagerank(
     adj: &HashMap<String, Vec<(String, f64)>>,
     alpha: f64,
