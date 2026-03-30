@@ -9,12 +9,19 @@ use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use std::time::Duration;
 
+use super::command_palette::CommandPalette;
 use super::sidebar::Sidebar;
 use super::status_bar;
 use super::theme;
+use super::views::health::HealthView;
+use super::views::math_health::MathHealthView;
+use super::views::mode::ModeView;
+use super::views::profiles::ProfilesView;
 use super::views::recall::RecallView;
 use super::views::recent::RecentView;
 use super::views::search::SearchView;
+use super::views::settings::SettingsView;
+use super::views::status::StatusView;
 use super::views::triage::TriageView;
 use crate::config::SLMConfig;
 use crate::daemon::client::DaemonConnection;
@@ -63,6 +70,13 @@ pub struct App {
     pub recall_view: RecallView,
     pub search_view: SearchView,
     pub triage_view: TriageView,
+    pub status_view: StatusView,
+    pub health_view: HealthView,
+    pub math_health_view: MathHealthView,
+    pub profiles_view: ProfilesView,
+    pub mode_view: ModeView,
+    pub settings_view: SettingsView,
+    pub command_palette: CommandPalette,
     pub should_quit: bool,
 }
 
@@ -93,6 +107,13 @@ impl App {
             recall_view: RecallView::new(),
             search_view: SearchView::new(),
             triage_view: TriageView::new(),
+            status_view: StatusView::new(),
+            health_view: HealthView::new(),
+            math_health_view: MathHealthView::new(),
+            profiles_view: ProfilesView::new(),
+            mode_view: ModeView::new(),
+            settings_view: SettingsView::new(),
+            command_palette: CommandPalette::new(),
             should_quit: false,
         })
     }
@@ -119,6 +140,15 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyCode) {
+        // Command palette captures all keys when visible
+        if self.command_palette.visible {
+            if let Some(view) = self.command_palette.handle_key(key) {
+                self.switch_view(view);
+                self.sidebar_focused = false;
+            }
+            return;
+        }
+
         // Input mode captures ALL keys (except Tab) for views with text input
         if self.active_view == ActiveView::Recall && self.recall_view.input_focused {
             if key == KeyCode::Tab {
@@ -139,6 +169,10 @@ impl App {
 
         // Global keys (work regardless of focus)
         match key {
+            KeyCode::Char('/') => {
+                self.command_palette.open();
+                return;
+            }
             KeyCode::Char('q') => {
                 self.should_quit = true;
                 return;
@@ -187,6 +221,12 @@ impl App {
                 ActiveView::Recall => self.recall_view.handle_key(key, &self.engine),
                 ActiveView::Search => self.search_view.handle_key(key, &self.engine),
                 ActiveView::Triage => self.triage_view.handle_key(key, &self.engine),
+                ActiveView::Status => self.status_view.handle_key(key, &self.engine),
+                ActiveView::Health => self.health_view.handle_key(key, &self.engine),
+                ActiveView::MathHealth => self.math_health_view.handle_key(key, &self.engine),
+                ActiveView::Profiles => self.profiles_view.handle_key(key, &self.engine),
+                ActiveView::Mode => self.mode_view.handle_key(key, &self.engine),
+                ActiveView::Settings => self.settings_view.handle_key(key, &self.engine),
                 _ => {
                     // Unimplemented views - Esc goes back to sidebar
                     if key == KeyCode::Esc {
@@ -202,6 +242,12 @@ impl App {
         match view {
             ActiveView::Recent => self.recent_view.load(&self.engine),
             ActiveView::Triage => self.triage_view.load(&self.engine),
+            ActiveView::Status => self.status_view.load(&self.engine),
+            ActiveView::Health => self.health_view.load(&self.engine),
+            ActiveView::MathHealth => self.math_health_view.load(&self.engine),
+            ActiveView::Profiles => self.profiles_view.load(&self.engine),
+            ActiveView::Mode => self.mode_view.load(&self.engine),
+            ActiveView::Settings => self.settings_view.load(&self.engine),
             _ => {}
         }
     }
@@ -238,6 +284,12 @@ impl App {
             ActiveView::Recall => self.recall_view.render(frame, main),
             ActiveView::Search => self.search_view.render(frame, main),
             ActiveView::Triage => self.triage_view.render(frame, main),
+            ActiveView::Status => self.status_view.render(frame, main),
+            ActiveView::Health => self.health_view.render(frame, main),
+            ActiveView::MathHealth => self.math_health_view.render(frame, main),
+            ActiveView::Profiles => self.profiles_view.render(frame, main),
+            ActiveView::Mode => self.mode_view.render(frame, main),
+            ActiveView::Settings => self.settings_view.render(frame, main),
             _ => {
                 let placeholder = Paragraph::new(format!(
                     "  {:?} view - not yet implemented",
@@ -262,5 +314,8 @@ impl App {
             daemon_connected: self.daemon_conn.is_some(),
             pending_events: 0,
         });
+
+        // Command palette overlay (rendered last, on top of everything)
+        self.command_palette.render(frame, frame.area());
     }
 }
