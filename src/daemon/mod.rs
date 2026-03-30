@@ -5,3 +5,4 @@
 //! streaming only. The web dashboard is served over TCP/HTTP.
 
 pub mod protocol;
+pub mod client;
