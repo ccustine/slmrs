@@ -13,7 +13,7 @@ This is NOT a reimagining or rewrite. When porting upstream fixes or features, m
 | Upstream repo | github.com/qualixar/superlocalmemory |
 | Fork | github.com/ccustine/superlocalmemory |
 | Local Python clone | ~/development/superlocalmemory |
-| Base commit | `9d4eace` (v3.1.x, 2026-03-24) |
+| Base commit | `cd70c89` (v3.2.3, 2026-03-30) |
 | Base dir | ~/.slmrs (Python uses ~/.superlocalmemory) |
 | DB file | ~/.slmrs/memory.db (schema-compatible with Python) |
 
@@ -37,15 +37,16 @@ The Rust module structure mirrors the Python package layout. Every `.rs` file ha
 | `storage` | `storage/database.py` + `storage/schema.py` | SQLite with WAL, FTS5, CRUD |
 | `math` | `math/fisher.py`, `sheaf.py`, `langevin.py` | Fisher-Rao, sheaf cohomology, Langevin dynamics |
 | `trust` | `trust/scorer.py`, `provenance.py` | Bayesian trust, SHA-256 provenance chain |
-| `encoding` | `encoding/*.py` | 11-step encoding pipeline |
-| `retrieval` | `retrieval/*.py` | 4-channel search + RRF fusion |
+| `encoding` | `encoding/*.py` | 11-step encoding pipeline, context generation, auto-linking, temporal validation, graph analysis, consolidation |
+| `retrieval` | `retrieval/*.py` | 5-channel search + RRF fusion (semantic, BM25, entity graph, temporal, spreading activation) |
+| `hooks` | `hooks/*.py` | Auto-invoke engine (multi-signal auto-recall) |
 | `learning` | `learning/adaptive.py`, `behavioral.py`, `outcomes.py` | Adaptive weights, behavioral patterns |
 | `compliance` | `compliance/*.py` | EU AI Act, GDPR, lifecycle, retention |
 | `llm` | `llm/backbone.py`, `core/embeddings.py` | Multi-provider LLM client, embedding service |
 | `mcp` | `mcp/server.py`, `tools_*.py` | MCP server (28 tools via rmcp) |
 | `engine` | `core/engine.py` | Unified store/recall orchestrator |
 | `server` | `server/api.py`, `server/ws.py`, `infra/event_bus.py` | Axum web dashboard, REST API, WebSocket, event bus |
-| `cli` | `cli/main.py`, `commands.py`, `json_output.py` | CLI (25 subcommands) |
+| `cli` | `cli/main.py`, `commands.py`, `json_output.py` | CLI (26 subcommands, includes consolidate) |
 | `tui` | - | Ratatui TUI (18 views, command palette, help overlay) |
 | `daemon` | - | Persistent daemon (socket, service, MCP proxy) |
 
@@ -54,14 +55,16 @@ The Rust module structure mirrors the Python package layout. Every `.rs` file ha
 - Python's `MemoryEngine` (core/engine.py) is a monolithic orchestrator. Rust has a unified `engine.rs` orchestrator that both CLI and MCP share, with encoding/pipeline.rs (store path) and retrieval/engine.rs (recall path) as lower-level modules.
 - Python uses a subprocess for embeddings (keeps main process < 60MB). Rust uses in-process ONNX via the `ort` crate for local embeddings, plus cloud and Ollama providers.
 - Python uses FastMCP; Rust uses rmcp with `#[tool]` macros.
-- Schemas are compatible - both Python and Rust can read the same SQLite tables.
+- Schemas are compatible - both Python and Rust can read the same SQLite tables (including v3.2 extension tables).
+- Python uses sqlite-vec for vector indexing; Rust uses brute-force cosine scan (sufficient for target user base).
+- Python's engine_wiring/store_pipeline/recall_pipeline refactor maps to existing Rust engine.rs + encoding/pipeline.rs + retrieval/engine.rs split.
 
 ## Building and Testing
 
 ```bash
 cargo build              # Dev build
 cargo build --release    # Release build
-cargo test               # Run all 123 tests
+cargo test               # Run all 266 tests
 cargo install --path .   # Install to ~/.cargo/bin/slmrs
 slmrs --version          # Verify: shows version, git hash, build timestamp
 ```
@@ -119,7 +122,7 @@ When porting new features or fixes from upstream:
 3. Search for `/// SYNC:` markers in the affected Rust files
 4. Match Python's behavior exactly unless there's a clear Rust-idiomatic improvement
 5. Run `cargo test` to verify
-6. Update the sync status doc in Red Hat HQ vault
+6. Update the sync status doc in Chris HQ vault at `Projects/slmrs/slmrs Upstream Sync Status`
 
 ### What NOT to port
 
@@ -133,13 +136,13 @@ When porting new features or fixes from upstream:
 These Python modules have no Rust equivalent yet:
 
 - **Encoding**: observation_builder, scene_builder, foresight
-- **Retrieval**: ANN index, profile_channel
+- **Retrieval**: ANN index, profile_channel, vector_store (using Rust-native brute-force instead of sqlite-vec)
 - **Learning**: ML ranker (LightGBM), features, engagement, cross-project, 6+ more
 - **Trust**: trust gates, burst detection
 - **Compliance**: hash-chain audit, ABAC, scheduler
-- **Server**: dashboard frontend UI (backend REST routes are done)
+- **Server**: dashboard frontend UI (backend REST routes are done), v3_api monitoring endpoints
 - **Infra**: caching, webhooks
-- **Hooks**: auto_capture, auto_recall, rules engine
+- **Hooks**: auto_capture, rules engine
 - **Attribution**: mathematical DNA, signing, watermarking
 - **CLI**: setup wizard, audit
 - **Core**: AgentRegistry, maintenance, summarizer, Fisher-Langevin coupling
