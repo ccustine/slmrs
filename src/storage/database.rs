@@ -2148,6 +2148,38 @@ impl DatabaseManager {
         Ok(count)
     }
 
+    // ------------------------------------------------------------------
+    // Confidence Lifecycle
+    // ------------------------------------------------------------------
+
+    /// Boost a fact's confidence on access. Capped at 1.0.
+    ///
+    /// Python source: learning/signals.py - boost_confidence()
+    pub fn boost_confidence(&self, fact_id: &str, amount: f64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE atomic_facts SET confidence = MIN(1.0, confidence + ?1)
+             WHERE fact_id = ?2",
+            params![amount, fact_id],
+        )?;
+        Ok(())
+    }
+
+    /// Decay confidence on unused facts. Floor at 0.1.
+    ///
+    /// Only decays facts with access_count = 0 that are older than 7 days.
+    /// Returns the number of affected rows.
+    ///
+    /// Python source: learning/signals.py - decay_confidence()
+    pub fn decay_confidence(&self, profile_id: &str, rate: f64) -> Result<usize> {
+        let affected = self.conn.execute(
+            "UPDATE atomic_facts SET confidence = MAX(0.1, confidence - ?1)
+             WHERE profile_id = ?2 AND access_count = 0
+             AND created_at < datetime('now', '-7 days')",
+            params![rate, profile_id],
+        )?;
+        Ok(affected)
+    }
+
     fn row_to_transferable_pattern(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferablePattern> {
         Ok(TransferablePattern {
             id: row.get("id")?,

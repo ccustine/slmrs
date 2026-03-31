@@ -20,4 +20,7 @@
 
 pub mod adaptive;
 pub mod behavioral;
+pub mod feedback;
+pub mod features;
 pub mod outcome;
+pub mod signals;
