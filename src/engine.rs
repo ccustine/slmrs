@@ -382,6 +382,8 @@ impl MemoryEngine {
         let has_semantic = query_embedding.is_some();
         let base_weights = self.config.channel_weights.as_map();
 
+        let t0 = std::time::Instant::now();
+
         // Mode C + LLM: agentic retrieval
         let use_agentic = matches!(self.config.mode, Mode::C)
             && self.llm.is_some()
@@ -458,7 +460,7 @@ impl MemoryEngine {
                     query_type: "agentic".into(),
                     channel_weights: base_weights,
                     total_candidates: 0,
-                    retrieval_time_ms: 0.0,
+                    retrieval_time_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 },
                 has_semantic,
                 retrieval_mode: "agentic".into(),
