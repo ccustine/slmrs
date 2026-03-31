@@ -672,6 +672,122 @@ pub struct ActionOutcome {
 }
 
 // ---------------------------------------------------------------------------
+// Learning Subsystem Models
+// ---------------------------------------------------------------------------
+
+/// Learning signal for ranker phase detection.
+/// Python source: learning/database.py
+#[derive(Debug, Clone, Serialize)]
+pub struct LearningSignal {
+    pub id: i64,
+    pub profile_id: String,
+    pub query: String,
+    pub fact_id: String,
+    pub signal_type: String,
+    pub value: f64,
+    pub created_at: String,
+}
+
+/// Feature vector for ML training.
+/// Python source: learning/database.py
+#[derive(Debug, Clone, Serialize)]
+pub struct LearningFeature {
+    pub id: i64,
+    pub profile_id: String,
+    pub query_id: String,
+    pub fact_id: String,
+    pub features_json: String,
+    pub label: Option<f64>,
+    pub created_at: String,
+}
+
+/// Engagement event metric.
+/// Python source: learning/engagement.py
+#[derive(Debug, Clone, Serialize)]
+pub struct EngagementMetric {
+    pub id: i64,
+    pub profile_id: String,
+    pub metric_type: String,
+    pub value: f64,
+    pub updated_at: String,
+}
+
+/// Channel credit for hit/miss tracking.
+/// Python source: learning/signals.py
+#[derive(Debug, Clone, Serialize)]
+pub struct ChannelCredit {
+    pub profile_id: String,
+    pub query_type: String,
+    pub channel: String,
+    pub hits: i64,
+    pub total: i64,
+    pub updated_at: String,
+}
+
+/// Co-retrieval edge between facts.
+/// Python source: learning/signals.py
+#[derive(Debug, Clone, Serialize)]
+pub struct CoRetrievalEdge {
+    pub profile_id: String,
+    pub fact_id_a: String,
+    pub fact_id_b: String,
+    pub co_count: i64,
+    pub updated_at: String,
+}
+
+/// Workflow action event.
+/// Python source: learning/workflows.py
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowAction {
+    pub id: i64,
+    pub profile_id: String,
+    pub action: String,
+    pub metadata: String,
+    pub created_at: String,
+}
+
+/// Mined workflow pattern.
+/// Python source: learning/workflows.py
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkflowPattern {
+    pub id: i64,
+    pub profile_id: String,
+    pub pattern_type: String,
+    pub pattern_key: String,
+    pub pattern_value: String,
+    pub confidence: f64,
+    pub evidence_count: i64,
+    pub created_at: String,
+}
+
+/// Source quality entry (beta-binomial).
+/// Python source: learning/source_quality.py
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceQuality {
+    pub profile_id: String,
+    pub source_id: String,
+    pub alpha: f64,
+    pub beta: f64,
+    pub updated_at: String,
+}
+
+/// Transferable pattern for cross-profile transfer.
+/// Python source: learning/cross_project.py
+#[derive(Debug, Clone, Serialize)]
+pub struct TransferablePattern {
+    pub id: i64,
+    pub profile_id: String,
+    pub pattern_type: String,
+    pub pattern_key: String,
+    pub pattern_value: String,
+    pub confidence: f64,
+    pub decay_factor: f64,
+    pub evidence_count: i64,
+    pub contradictions: i64,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------------------
 // Compliance
 // ---------------------------------------------------------------------------
 

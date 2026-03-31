@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::*;
 use crate::storage::schema;
@@ -1543,5 +1543,923 @@ impl DatabaseManager {
             Some(row) => Ok(Some(row?)),
             None => Ok(None),
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Learning Signals
+    // ------------------------------------------------------------------
+
+    /// Store a learning signal for ranker phase detection.
+    ///
+    /// Python source: learning/database.py - store_signal()
+    pub fn store_learning_signal(
+        &self,
+        profile_id: &str,
+        query: &str,
+        fact_id: &str,
+        signal_type: &str,
+        value: f64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO learning_signals
+               (profile_id, query, fact_id, signal_type, value)
+               VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![profile_id, query, fact_id, signal_type, value],
+        )?;
+        Ok(())
+    }
+
+    /// Count learning signals for a profile (used for phase detection).
+    ///
+    /// Python source: learning/database.py - count_signals()
+    pub fn count_learning_signals(&self, profile_id: &str) -> Result<i64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM learning_signals WHERE profile_id = ?1",
+            params![profile_id],
+            |row| row.get(0),
+        )?;
+        Ok(count)
+    }
+
+    /// Get recent learning signals for a profile, newest first.
+    ///
+    /// Python source: learning/database.py - get_signals()
+    pub fn get_learning_signals(
+        &self,
+        profile_id: &str,
+        limit: i64,
+    ) -> Result<Vec<LearningSignal>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM learning_signals WHERE profile_id = ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![profile_id, limit], |row| {
+            Ok(LearningSignal {
+                id: row.get("id")?,
+                profile_id: row.get("profile_id")?,
+                query: row.get("query")?,
+                fact_id: row.get("fact_id")?,
+                signal_type: row.get("signal_type")?,
+                value: row.get("value")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Learning Features
+    // ------------------------------------------------------------------
+
+    /// Store a feature vector for ML training.
+    ///
+    /// Python source: learning/database.py - store_features()
+    pub fn store_learning_feature(
+        &self,
+        profile_id: &str,
+        query_id: &str,
+        fact_id: &str,
+        features_json: &str,
+        label: Option<f64>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO learning_features
+               (profile_id, query_id, fact_id, features_json, label)
+               VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![profile_id, query_id, fact_id, features_json, label],
+        )?;
+        Ok(())
+    }
+
+    /// Get training data (labeled features) for a profile.
+    ///
+    /// Python source: learning/database.py - get_training_data()
+    pub fn get_training_data(
+        &self,
+        profile_id: &str,
+        limit: i64,
+    ) -> Result<Vec<LearningFeature>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM learning_features WHERE profile_id = ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![profile_id, limit], |row| {
+            Ok(LearningFeature {
+                id: row.get("id")?,
+                profile_id: row.get("profile_id")?,
+                query_id: row.get("query_id")?,
+                fact_id: row.get("fact_id")?,
+                features_json: row.get("features_json")?,
+                label: row.get("label")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Learning Model State
+    // ------------------------------------------------------------------
+
+    /// Store serialized model state (LightGBM) for a profile.
+    /// Uses INSERT OR REPLACE for upsert on unique profile_id.
+    ///
+    /// Python source: learning/database.py - store_model_state()
+    pub fn store_model_state(&self, profile_id: &str, state_bytes: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO learning_model_state
+               (profile_id, state_bytes, updated_at)
+               VALUES (?1, ?2, datetime('now'))",
+            params![profile_id, state_bytes],
+        )?;
+        Ok(())
+    }
+
+    /// Load serialized model state for a profile.
+    ///
+    /// Python source: learning/database.py - load_model_state()
+    pub fn load_model_state(&self, profile_id: &str) -> Result<Option<Vec<u8>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT state_bytes FROM learning_model_state WHERE profile_id = ?1",
+        )?;
+        let mut rows = stmt.query_map(params![profile_id], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Engagement Metrics
+    // ------------------------------------------------------------------
+
+    /// Record an engagement event.
+    ///
+    /// Python source: learning/engagement.py - record_event()
+    pub fn record_engagement(
+        &self,
+        profile_id: &str,
+        metric_type: &str,
+        value: f64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO engagement_metrics
+               (profile_id, metric_type, value)
+               VALUES (?1, ?2, ?3)",
+            params![profile_id, metric_type, value],
+        )?;
+        Ok(())
+    }
+
+    /// Get all engagement stats for a profile.
+    ///
+    /// Python source: learning/engagement.py - get_stats()
+    pub fn get_engagement_stats(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<EngagementMetric>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM engagement_metrics WHERE profile_id = ?1
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![profile_id], |row| {
+            Ok(EngagementMetric {
+                id: row.get("id")?,
+                profile_id: row.get("profile_id")?,
+                metric_type: row.get("metric_type")?,
+                value: row.get("value")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Get engagement metrics since a given timestamp.
+    ///
+    /// Python source: learning/engagement.py - get_events_since()
+    pub fn get_engagement_since(
+        &self,
+        profile_id: &str,
+        since: &str,
+    ) -> Result<Vec<EngagementMetric>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM engagement_metrics
+             WHERE profile_id = ?1 AND updated_at >= ?2
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![profile_id, since], |row| {
+            Ok(EngagementMetric {
+                id: row.get("id")?,
+                profile_id: row.get("profile_id")?,
+                metric_type: row.get("metric_type")?,
+                value: row.get("value")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Channel Credits
+    // ------------------------------------------------------------------
+
+    /// Upsert a channel credit. On hit: increment both hits and total.
+    /// On miss: increment total only.
+    ///
+    /// Python source: learning/signals.py - credit_channel()
+    pub fn upsert_channel_credit(
+        &self,
+        profile_id: &str,
+        query_type: &str,
+        channel: &str,
+        hit: bool,
+    ) -> Result<()> {
+        // Check if the row exists
+        let existing: Option<i64> = self.conn.query_row(
+            "SELECT id FROM channel_credits
+             WHERE profile_id = ?1 AND query_type = ?2 AND channel = ?3",
+            params![profile_id, query_type, channel],
+            |row| row.get(0),
+        ).optional()?;
+
+        if let Some(_id) = existing {
+            if hit {
+                self.conn.execute(
+                    "UPDATE channel_credits
+                     SET hits = hits + 1, total = total + 1,
+                         updated_at = datetime('now')
+                     WHERE profile_id = ?1 AND query_type = ?2 AND channel = ?3",
+                    params![profile_id, query_type, channel],
+                )?;
+            } else {
+                self.conn.execute(
+                    "UPDATE channel_credits
+                     SET total = total + 1,
+                         updated_at = datetime('now')
+                     WHERE profile_id = ?1 AND query_type = ?2 AND channel = ?3",
+                    params![profile_id, query_type, channel],
+                )?;
+            }
+        } else {
+            let (hits, total) = if hit { (1, 1) } else { (0, 1) };
+            self.conn.execute(
+                "INSERT INTO channel_credits
+                   (profile_id, query_type, channel, hits, total)
+                   VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![profile_id, query_type, channel, hits, total],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Get channel credits for a profile and query type.
+    ///
+    /// Python source: learning/signals.py - get_channel_credits()
+    pub fn get_channel_credits(
+        &self,
+        profile_id: &str,
+        query_type: &str,
+    ) -> Result<Vec<ChannelCredit>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM channel_credits
+             WHERE profile_id = ?1 AND query_type = ?2",
+        )?;
+        let rows = stmt.query_map(params![profile_id, query_type], |row| {
+            Ok(ChannelCredit {
+                profile_id: row.get("profile_id")?,
+                query_type: row.get("query_type")?,
+                channel: row.get("channel")?,
+                hits: row.get("hits")?,
+                total: row.get("total")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Co-Retrieval Edges
+    // ------------------------------------------------------------------
+
+    /// Upsert a co-retrieval edge. Increments co_count on existing pair.
+    ///
+    /// Python source: learning/signals.py - record_co_retrieval()
+    pub fn upsert_co_retrieval(
+        &self,
+        profile_id: &str,
+        fact_id_a: &str,
+        fact_id_b: &str,
+    ) -> Result<()> {
+        let existing: Option<i64> = self.conn.query_row(
+            "SELECT id FROM co_retrieval_edges
+             WHERE profile_id = ?1 AND fact_id_a = ?2 AND fact_id_b = ?3",
+            params![profile_id, fact_id_a, fact_id_b],
+            |row| row.get(0),
+        ).optional()?;
+
+        if existing.is_some() {
+            self.conn.execute(
+                "UPDATE co_retrieval_edges
+                 SET co_count = co_count + 1, updated_at = datetime('now')
+                 WHERE profile_id = ?1 AND fact_id_a = ?2 AND fact_id_b = ?3",
+                params![profile_id, fact_id_a, fact_id_b],
+            )?;
+        } else {
+            self.conn.execute(
+                "INSERT INTO co_retrieval_edges
+                   (profile_id, fact_id_a, fact_id_b, co_count)
+                   VALUES (?1, ?2, ?3, 1)",
+                params![profile_id, fact_id_a, fact_id_b],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Get all co-retrieval edges for a profile.
+    ///
+    /// Python source: learning/signals.py - get_co_retrieval_edges()
+    pub fn get_co_retrieval_edges(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<CoRetrievalEdge>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM co_retrieval_edges WHERE profile_id = ?1
+             ORDER BY co_count DESC",
+        )?;
+        let rows = stmt.query_map(params![profile_id], |row| {
+            Ok(CoRetrievalEdge {
+                profile_id: row.get("profile_id")?,
+                fact_id_a: row.get("fact_id_a")?,
+                fact_id_b: row.get("fact_id_b")?,
+                co_count: row.get("co_count")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Workflow Actions
+    // ------------------------------------------------------------------
+
+    /// Store a workflow action event.
+    ///
+    /// Python source: learning/workflows.py - record_action()
+    pub fn store_workflow_action(
+        &self,
+        profile_id: &str,
+        action: &str,
+        metadata: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO workflow_actions
+               (profile_id, action, metadata)
+               VALUES (?1, ?2, ?3)",
+            params![profile_id, action, metadata],
+        )?;
+        Ok(())
+    }
+
+    /// Get recent workflow actions for a profile, newest first.
+    ///
+    /// Python source: learning/workflows.py - get_actions()
+    pub fn get_workflow_actions(
+        &self,
+        profile_id: &str,
+        limit: i64,
+    ) -> Result<Vec<WorkflowAction>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM workflow_actions WHERE profile_id = ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![profile_id, limit], |row| {
+            Ok(WorkflowAction {
+                id: row.get("id")?,
+                profile_id: row.get("profile_id")?,
+                action: row.get("action")?,
+                metadata: row.get("metadata")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Workflow Patterns
+    // ------------------------------------------------------------------
+
+    /// Store a mined workflow pattern.
+    ///
+    /// Python source: learning/workflows.py - store_pattern()
+    pub fn store_workflow_pattern(
+        &self,
+        profile_id: &str,
+        pattern_type: &str,
+        pattern_key: &str,
+        pattern_value: &str,
+        confidence: f64,
+        evidence_count: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO workflow_patterns
+               (profile_id, pattern_type, pattern_key, pattern_value,
+                confidence, evidence_count)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                profile_id, pattern_type, pattern_key,
+                pattern_value, confidence, evidence_count,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get workflow patterns, optionally filtered by pattern_type.
+    ///
+    /// Python source: learning/workflows.py - get_patterns()
+    pub fn get_workflow_patterns(
+        &self,
+        profile_id: &str,
+        pattern_type: Option<&str>,
+    ) -> Result<Vec<WorkflowPattern>> {
+        if let Some(pt) = pattern_type {
+            let mut stmt = self.conn.prepare(
+                "SELECT * FROM workflow_patterns
+                 WHERE profile_id = ?1 AND pattern_type = ?2
+                 ORDER BY confidence DESC",
+            )?;
+            let rows = stmt.query_map(params![profile_id, pt], Self::row_to_workflow_pattern)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT * FROM workflow_patterns WHERE profile_id = ?1
+                 ORDER BY confidence DESC",
+            )?;
+            let rows = stmt.query_map(params![profile_id], Self::row_to_workflow_pattern)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        }
+    }
+
+    fn row_to_workflow_pattern(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkflowPattern> {
+        Ok(WorkflowPattern {
+            id: row.get("id")?,
+            profile_id: row.get("profile_id")?,
+            pattern_type: row.get("pattern_type")?,
+            pattern_key: row.get("pattern_key")?,
+            pattern_value: row.get("pattern_value")?,
+            confidence: row.get("confidence")?,
+            evidence_count: row.get("evidence_count")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // Source Quality
+    // ------------------------------------------------------------------
+
+    /// Upsert source quality (beta-binomial alpha/beta).
+    /// Uses INSERT OR REPLACE on the UNIQUE(profile_id, source_id) constraint.
+    ///
+    /// Python source: learning/source_quality.py - update_quality()
+    pub fn upsert_source_quality(
+        &self,
+        profile_id: &str,
+        source_id: &str,
+        alpha: f64,
+        beta: f64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO source_quality
+               (profile_id, source_id, alpha, beta, updated_at)
+               VALUES (?1, ?2, ?3, ?4, datetime('now'))",
+            params![profile_id, source_id, alpha, beta],
+        )?;
+        Ok(())
+    }
+
+    /// Get source quality for a specific source.
+    ///
+    /// Python source: learning/source_quality.py - get_quality()
+    pub fn get_source_quality(
+        &self,
+        profile_id: &str,
+        source_id: &str,
+    ) -> Result<Option<SourceQuality>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM source_quality
+             WHERE profile_id = ?1 AND source_id = ?2",
+        )?;
+        let mut rows = stmt.query_map(params![profile_id, source_id], |row| {
+            Ok(SourceQuality {
+                profile_id: row.get("profile_id")?,
+                source_id: row.get("source_id")?,
+                alpha: row.get("alpha")?,
+                beta: row.get("beta")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Get all source qualities for a profile.
+    ///
+    /// Python source: learning/source_quality.py - get_all_qualities()
+    pub fn get_all_source_qualities(
+        &self,
+        profile_id: &str,
+    ) -> Result<Vec<SourceQuality>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM source_quality WHERE profile_id = ?1
+             ORDER BY source_id",
+        )?;
+        let rows = stmt.query_map(params![profile_id], |row| {
+            Ok(SourceQuality {
+                profile_id: row.get("profile_id")?,
+                source_id: row.get("source_id")?,
+                alpha: row.get("alpha")?,
+                beta: row.get("beta")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    // ------------------------------------------------------------------
+    // Transferable Patterns
+    // ------------------------------------------------------------------
+
+    /// Store a transferable pattern for cross-profile transfer.
+    ///
+    /// Python source: learning/cross_project.py - store_pattern()
+    pub fn store_transferable_pattern(&self, p: &TransferablePattern) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO transferable_patterns
+               (profile_id, pattern_type, pattern_key, pattern_value,
+                confidence, decay_factor, evidence_count, contradictions)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                p.profile_id, p.pattern_type, p.pattern_key, p.pattern_value,
+                p.confidence, p.decay_factor, p.evidence_count, p.contradictions,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Get transferable patterns above a minimum confidence.
+    ///
+    /// Python source: learning/cross_project.py - get_preferences()
+    pub fn get_transferable_patterns(
+        &self,
+        profile_id: &str,
+        min_confidence: f64,
+    ) -> Result<Vec<TransferablePattern>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM transferable_patterns
+             WHERE profile_id = ?1 AND confidence >= ?2
+             ORDER BY confidence DESC",
+        )?;
+        let rows = stmt.query_map(params![profile_id, min_confidence], Self::row_to_transferable_pattern)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Delete all transferable patterns for a profile. Returns count deleted.
+    ///
+    /// Python source: learning/cross_project.py - clear_patterns()
+    pub fn delete_transferable_patterns(&self, profile_id: &str) -> Result<usize> {
+        let count = self.conn.execute(
+            "DELETE FROM transferable_patterns WHERE profile_id = ?1",
+            params![profile_id],
+        )?;
+        Ok(count)
+    }
+
+    fn row_to_transferable_pattern(row: &rusqlite::Row<'_>) -> rusqlite::Result<TransferablePattern> {
+        Ok(TransferablePattern {
+            id: row.get("id")?,
+            profile_id: row.get("profile_id")?,
+            pattern_type: row.get("pattern_type")?,
+            pattern_key: row.get("pattern_key")?,
+            pattern_value: row.get("pattern_value")?,
+            confidence: row.get("confidence")?,
+            decay_factor: row.get("decay_factor")?,
+            evidence_count: row.get("evidence_count")?,
+            contradictions: row.get("contradictions")?,
+            created_at: row.get("created_at")?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Create a DatabaseManager with an in-memory DB for testing.
+    fn test_db() -> DatabaseManager {
+        let dir = std::env::temp_dir().join(format!("slmrs_test_{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        DatabaseManager::new(&path).unwrap()
+    }
+
+    #[test]
+    fn test_learning_signal_crud() {
+        let db = test_db();
+        db.store_learning_signal("default", "test query", "fact1", "recall_hit", 0.7).unwrap();
+        db.store_learning_signal("default", "test query", "fact2", "recall_miss", 0.0).unwrap();
+        assert_eq!(db.count_learning_signals("default").unwrap(), 2);
+        let signals = db.get_learning_signals("default", 10).unwrap();
+        assert_eq!(signals.len(), 2);
+        // Newest first
+        assert_eq!(signals[0].signal_type, "recall_miss");
+        assert_eq!(signals[1].signal_type, "recall_hit");
+    }
+
+    #[test]
+    fn test_learning_signal_empty() {
+        let db = test_db();
+        assert_eq!(db.count_learning_signals("default").unwrap(), 0);
+        let signals = db.get_learning_signals("default", 10).unwrap();
+        assert!(signals.is_empty());
+    }
+
+    #[test]
+    fn test_learning_feature_crud() {
+        let db = test_db();
+        db.store_learning_feature("default", "q1", "f1", r#"{"a":1}"#, Some(1.0)).unwrap();
+        db.store_learning_feature("default", "q1", "f2", r#"{"a":0}"#, Some(0.0)).unwrap();
+        db.store_learning_feature("default", "q2", "f3", r#"{"a":0.5}"#, None).unwrap();
+        let data = db.get_training_data("default", 100).unwrap();
+        assert_eq!(data.len(), 3);
+        assert_eq!(data[0].fact_id, "f3"); // newest first
+        assert!(data[2].label.is_some());
+        assert!(data[0].label.is_none());
+    }
+
+    #[test]
+    fn test_model_state_roundtrip() {
+        let db = test_db();
+        let state = vec![1u8, 2, 3, 4, 5];
+        db.store_model_state("default", &state).unwrap();
+        let loaded = db.load_model_state("default").unwrap().unwrap();
+        assert_eq!(loaded, state);
+    }
+
+    #[test]
+    fn test_model_state_upsert() {
+        let db = test_db();
+        db.store_model_state("default", &[1, 2, 3]).unwrap();
+        db.store_model_state("default", &[4, 5, 6]).unwrap();
+        let loaded = db.load_model_state("default").unwrap().unwrap();
+        assert_eq!(loaded, vec![4, 5, 6]);
+    }
+
+    #[test]
+    fn test_model_state_missing() {
+        let db = test_db();
+        let loaded = db.load_model_state("default").unwrap();
+        assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn test_engagement_crud() {
+        let db = test_db();
+        db.record_engagement("default", "recall", 1.0).unwrap();
+        db.record_engagement("default", "recall", 1.0).unwrap();
+        db.record_engagement("default", "store", 1.0).unwrap();
+        let stats = db.get_engagement_stats("default").unwrap();
+        assert_eq!(stats.len(), 3);
+    }
+
+    #[test]
+    fn test_engagement_since() {
+        let db = test_db();
+        db.record_engagement("default", "recall", 1.0).unwrap();
+        db.record_engagement("default", "store", 1.0).unwrap();
+        // All events should be recent
+        let since = db.get_engagement_since("default", "2020-01-01T00:00:00").unwrap();
+        assert_eq!(since.len(), 2);
+        // Far future should return none
+        let future = db.get_engagement_since("default", "2099-01-01T00:00:00").unwrap();
+        assert!(future.is_empty());
+    }
+
+    #[test]
+    fn test_channel_credit_upsert() {
+        let db = test_db();
+        db.upsert_channel_credit("default", "factual", "semantic", true).unwrap();
+        db.upsert_channel_credit("default", "factual", "semantic", false).unwrap();
+        let credits = db.get_channel_credits("default", "factual").unwrap();
+        assert_eq!(credits.len(), 1);
+        assert_eq!(credits[0].hits, 1);
+        assert_eq!(credits[0].total, 2);
+    }
+
+    #[test]
+    fn test_channel_credit_multiple_channels() {
+        let db = test_db();
+        db.upsert_channel_credit("default", "factual", "semantic", true).unwrap();
+        db.upsert_channel_credit("default", "factual", "bm25", true).unwrap();
+        db.upsert_channel_credit("default", "factual", "bm25", true).unwrap();
+        let credits = db.get_channel_credits("default", "factual").unwrap();
+        assert_eq!(credits.len(), 2);
+    }
+
+    #[test]
+    fn test_channel_credit_miss_only() {
+        let db = test_db();
+        db.upsert_channel_credit("default", "factual", "entity", false).unwrap();
+        db.upsert_channel_credit("default", "factual", "entity", false).unwrap();
+        let credits = db.get_channel_credits("default", "factual").unwrap();
+        assert_eq!(credits.len(), 1);
+        assert_eq!(credits[0].hits, 0);
+        assert_eq!(credits[0].total, 2);
+    }
+
+    #[test]
+    fn test_co_retrieval_upsert() {
+        let db = test_db();
+        db.upsert_co_retrieval("default", "f1", "f2").unwrap();
+        db.upsert_co_retrieval("default", "f1", "f2").unwrap();
+        db.upsert_co_retrieval("default", "f1", "f2").unwrap();
+        let edges = db.get_co_retrieval_edges("default").unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].co_count, 3);
+    }
+
+    #[test]
+    fn test_co_retrieval_distinct_pairs() {
+        let db = test_db();
+        db.upsert_co_retrieval("default", "f1", "f2").unwrap();
+        db.upsert_co_retrieval("default", "f2", "f3").unwrap();
+        let edges = db.get_co_retrieval_edges("default").unwrap();
+        assert_eq!(edges.len(), 2);
+    }
+
+    #[test]
+    fn test_workflow_action_crud() {
+        let db = test_db();
+        db.store_workflow_action("default", "code", r#"{"file":"main.rs"}"#).unwrap();
+        db.store_workflow_action("default", "test", "{}").unwrap();
+        let actions = db.get_workflow_actions("default", 10).unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].action, "test"); // newest first
+        assert_eq!(actions[1].action, "code");
+    }
+
+    #[test]
+    fn test_workflow_pattern_crud() {
+        let db = test_db();
+        db.store_workflow_pattern("default", "sequence", "code->test", "", 0.8, 5).unwrap();
+        db.store_workflow_pattern("default", "temporal", "morning", "code", 0.6, 3).unwrap();
+        db.store_workflow_pattern("default", "sequence", "test->deploy", "", 0.9, 10).unwrap();
+
+        let all = db.get_workflow_patterns("default", None).unwrap();
+        assert_eq!(all.len(), 3);
+        // Ordered by confidence DESC
+        assert!((all[0].confidence - 0.9).abs() < 1e-6);
+
+        let seq = db.get_workflow_patterns("default", Some("sequence")).unwrap();
+        assert_eq!(seq.len(), 2);
+
+        let temp = db.get_workflow_patterns("default", Some("temporal")).unwrap();
+        assert_eq!(temp.len(), 1);
+        assert_eq!(temp[0].pattern_value, "code");
+    }
+
+    #[test]
+    fn test_source_quality_upsert() {
+        let db = test_db();
+        db.upsert_source_quality("default", "agent1", 2.0, 1.0).unwrap();
+        let sq = db.get_source_quality("default", "agent1").unwrap().unwrap();
+        assert!((sq.alpha - 2.0).abs() < 0.01);
+        assert!((sq.beta - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_source_quality_replace() {
+        let db = test_db();
+        db.upsert_source_quality("default", "agent1", 2.0, 1.0).unwrap();
+        db.upsert_source_quality("default", "agent1", 3.0, 1.0).unwrap();
+        let sq = db.get_source_quality("default", "agent1").unwrap().unwrap();
+        assert!((sq.alpha - 3.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_source_quality_missing() {
+        let db = test_db();
+        let sq = db.get_source_quality("default", "nonexistent").unwrap();
+        assert!(sq.is_none());
+    }
+
+    #[test]
+    fn test_source_quality_all() {
+        let db = test_db();
+        db.upsert_source_quality("default", "agent1", 2.0, 1.0).unwrap();
+        db.upsert_source_quality("default", "agent2", 5.0, 3.0).unwrap();
+        let all = db.get_all_source_qualities("default").unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn test_transferable_pattern_crud() {
+        let db = test_db();
+        let p = TransferablePattern {
+            id: 0,
+            profile_id: "default".into(),
+            pattern_type: "tech_preference".into(),
+            pattern_key: "language".into(),
+            pattern_value: "rust".into(),
+            confidence: 0.85,
+            decay_factor: 0.95,
+            evidence_count: 10,
+            contradictions: 1,
+            created_at: String::new(),
+        };
+        db.store_transferable_pattern(&p).unwrap();
+
+        let patterns = db.get_transferable_patterns("default", 0.5).unwrap();
+        assert_eq!(patterns.len(), 1);
+        assert_eq!(patterns[0].pattern_key, "language");
+        assert_eq!(patterns[0].pattern_value, "rust");
+        assert!((patterns[0].confidence - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_transferable_pattern_min_confidence() {
+        let db = test_db();
+        let p1 = TransferablePattern {
+            id: 0,
+            profile_id: "default".into(),
+            pattern_type: "tech".into(),
+            pattern_key: "lang".into(),
+            pattern_value: "rust".into(),
+            confidence: 0.9,
+            decay_factor: 1.0,
+            evidence_count: 5,
+            contradictions: 0,
+            created_at: String::new(),
+        };
+        let p2 = TransferablePattern {
+            id: 0,
+            profile_id: "default".into(),
+            pattern_type: "tech".into(),
+            pattern_key: "lang".into(),
+            pattern_value: "python".into(),
+            confidence: 0.2,
+            decay_factor: 1.0,
+            evidence_count: 2,
+            contradictions: 0,
+            created_at: String::new(),
+        };
+        db.store_transferable_pattern(&p1).unwrap();
+        db.store_transferable_pattern(&p2).unwrap();
+
+        let high = db.get_transferable_patterns("default", 0.5).unwrap();
+        assert_eq!(high.len(), 1);
+        assert_eq!(high[0].pattern_value, "rust");
+
+        let all = db.get_transferable_patterns("default", 0.0).unwrap();
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn test_delete_transferable_patterns() {
+        let db = test_db();
+        let p = TransferablePattern {
+            id: 0,
+            profile_id: "default".into(),
+            pattern_type: "tech".into(),
+            pattern_key: "lang".into(),
+            pattern_value: "rust".into(),
+            confidence: 0.9,
+            decay_factor: 1.0,
+            evidence_count: 5,
+            contradictions: 0,
+            created_at: String::new(),
+        };
+        db.store_transferable_pattern(&p).unwrap();
+        let deleted = db.delete_transferable_patterns("default").unwrap();
+        assert_eq!(deleted, 1);
+        let remaining = db.get_transferable_patterns("default", 0.0).unwrap();
+        assert!(remaining.is_empty());
     }
 }
