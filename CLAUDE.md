@@ -137,7 +137,7 @@ These Python modules have no Rust equivalent yet:
 
 - **Encoding**: observation_builder, scene_builder, foresight
 - **Retrieval**: ANN index, profile_channel, vector_store (using Rust-native brute-force instead of sqlite-vec)
-- **Learning**: ML ranker (LightGBM), features, engagement, cross-project, 6+ more
+- **Learning**: LightGBM Phase 3 training (crate broken on macOS, code gated behind `ml` feature flag). All 12 learning modules ported: ranker, features, feedback, signals, engagement, source_quality, workflows, bootstrap, cross_project, project_context, consolidation_worker, behavioral_listener
 - **Trust**: trust gates, burst detection
 - **Compliance**: hash-chain audit, ABAC, scheduler
 - **Server**: dashboard frontend UI (backend REST routes are done, including v3_api)

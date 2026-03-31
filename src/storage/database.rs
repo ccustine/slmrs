@@ -240,6 +240,16 @@ impl DatabaseManager {
         Ok(changed > 0)
     }
 
+    /// Update a fact's confidence to a specific value, clamped to [0.1, 1.0].
+    pub fn update_fact_confidence(&self, fact_id: &str, confidence: f64) -> Result<bool> {
+        let clamped = confidence.clamp(0.1, 1.0);
+        let changed = self.conn.execute(
+            "UPDATE atomic_facts SET confidence = ?1 WHERE fact_id = ?2",
+            params![clamped, fact_id],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn increment_access_count(&self, fact_id: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE atomic_facts SET access_count = access_count + 1 WHERE fact_id = ?1",

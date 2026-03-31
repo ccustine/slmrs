@@ -26,6 +26,7 @@ rusqlite = { version = "0.35", features = ["bundled"] }
 ort = "=2.0.0-rc.12"
 ndarray = "0.17"
 tokenizers = "0.21"
+lightgbm = { version = "0.2", optional = true }
 
 # MCP
 rmcp = { version = "1", features = ["server", "transport-io"] }
@@ -62,3 +63,7 @@ libc = "0.2"
 
 # Terminal detection
 atty = "0.2"
+
+[features]
+default = []
+ml = ["lightgbm"]

@@ -1194,11 +1194,30 @@ impl SlmrsServer {
                 &engine.profile_id,
             );
 
+            // Persist to learning_signals table via FeedbackCollector
+            let collector = crate::learning::feedback::FeedbackCollector::new(&engine.db);
+            let signal_type = match p.feedback.as_str() {
+                "relevant" => "user_positive",
+                "irrelevant" => "user_negative",
+                "partial" => "user_correction",
+                _ => "user_positive",
+            };
+            let signal_value = crate::learning::feedback::FeedbackCollector::signal_value(signal_type);
+            let _ = collector.record_explicit(
+                &engine.profile_id,
+                &p.fact_id,
+                signal_type,
+                signal_value,
+            );
+
+            let signal_count = engine.db.count_learning_signals(&engine.profile_id).unwrap_or(0);
+            let phase = crate::learning::adaptive::LearningPhase::from_signal_count(signal_count as usize);
+
             Ok(json!({
                 "success": true,
                 "feedback_id": record.feedback_id,
-                "total_signals": 1,
-                "phase": 1,
+                "total_signals": signal_count,
+                "phase": format!("{:?}", phase),
                 "message": "Feedback recorded.",
             }))
         });

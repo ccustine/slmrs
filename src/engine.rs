@@ -26,6 +26,7 @@ use tracing::{info, warn};
 
 use crate::config::SLMConfig;
 use crate::encoding;
+use crate::learning;
 use crate::learning::behavioral::BehavioralTracker;
 use crate::llm::embeddings::EmbeddingService;
 use crate::llm::LlmBackbone;
@@ -312,6 +313,9 @@ impl MemoryEngine {
             "rule".into()
         };
 
+        // Record engagement event for learning
+        let _ = self.db.record_engagement(&self.profile_id, "store", 1.0);
+
         // Emit memory.stored event
         if let Some(bus) = &self.event_bus {
             bus.emit(Event {
@@ -576,6 +580,30 @@ impl MemoryEngine {
                 let _ = self.db.store_behavioral_pattern(&pattern);
             }
         }
+
+        // Learning subsystem: record signals to new learning tables
+        let ls = learning::signals::LearningSignals::new(&self.db);
+
+        // Record implicit feedback via FeedbackCollector
+        let fc = learning::feedback::FeedbackCollector::new(&self.db);
+        let returned_ids: Vec<String> = results.iter().map(|r| r.fact.fact_id.clone()).collect();
+        let _ = fc.record_implicit(pid, query, &returned_ids, &[]);
+
+        // Record co-retrieval edges for top-5
+        let top_ids: Vec<&str> = results.iter().take(5).map(|r| r.fact.fact_id.as_str()).collect();
+        let _ = ls.record_co_retrieval(pid, &top_ids);
+
+        // Credit winning channel via learning signals
+        if let Some((winning_channel, _)) = top
+            .channel_scores
+            .iter()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+        {
+            let _ = ls.credit_channel(pid, "general", winning_channel, true);
+        }
+
+        // Record engagement event
+        let _ = self.db.record_engagement(pid, "recall", 1.0);
     }
 
     /// Evaluate content for auto-capture worthiness.
