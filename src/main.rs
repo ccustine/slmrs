@@ -174,7 +174,7 @@ fn main() {
 
         Command::Update { ref fact_id, ref content } => commands::cmd_update(&ctx, fact_id, content),
 
-        Command::Observe { ref content } => commands::cmd_observe(&ctx, content.as_deref()),
+        Command::Observe { ref content, async_mode } => commands::cmd_observe(&ctx, content.as_deref(), async_mode),
 
         Command::Backup => commands::cmd_backup(&ctx),
 

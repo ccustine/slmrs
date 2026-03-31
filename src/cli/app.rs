@@ -190,6 +190,10 @@ pub enum Command {
     Observe {
         /// Content to observe (reads stdin if omitted)
         content: Option<String>,
+
+        /// Run in background: read stdin, filter, then re-spawn detached
+        #[arg(long = "async")]
+        async_mode: bool,
     },
 
     /// Create a backup of the memory database

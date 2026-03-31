@@ -1619,7 +1619,7 @@ pub fn cmd_update(ctx: &CmdCtx, fact_id: &str, content: &str) -> Result<()> {
 /// Python source: cmd_observe() in cli/commands.py
 ///
 /// Reads from the positional arg or stdin, then stores via engine.store().
-pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
+pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>, async_mode: bool) -> Result<()> {
     let raw = match content {
         Some(c) => c.to_string(),
         None => {
@@ -1664,7 +1664,7 @@ pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    // Evaluate content for auto-capture
+    // Evaluate content for auto-capture (fast - keyword matching only, no I/O)
     let (should_capture, category, confidence) =
         crate::engine::MemoryEngine::evaluate_content(text);
 
@@ -1678,6 +1678,33 @@ pub fn cmd_observe(ctx: &CmdCtx, content: Option<&str>) -> Result<()> {
             }));
         } else {
             println!("Not captured: content not significant enough.");
+        }
+        return Ok(());
+    }
+
+    // In async mode, re-spawn ourselves detached to do the expensive work
+    // (ONNX model loading, LLM calls, auto-linking) and return immediately.
+    if async_mode {
+        let exe = std::env::current_exe().context("find current executable")?;
+        std::process::Command::new(&exe)
+            .args(["observe", text])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("spawn background observe process")?;
+
+        if ctx.json {
+            json_success("observe", json!({
+                "captured": true,
+                "async": true,
+                "category": category,
+                "confidence": confidence,
+            }));
+        } else if std::env::var("CLAUDE_PROJECT_DIR").is_ok() {
+            println!("{{\"decision\": \"approve\", \"reason\": \"Queued as {}\"}}", category);
+        } else {
+            println!("Queued for background capture: {} (confidence: {:.2})", category, confidence);
         }
         return Ok(());
     }
