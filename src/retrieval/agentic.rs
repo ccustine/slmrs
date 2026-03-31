@@ -19,7 +19,7 @@
 //!   SUFFICIENCY_THRESHOLD = 0.6 -> _SUFFICIENCY_SCORE_THRESHOLD in Python
 
 use std::collections::HashMap;
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 use tracing::{debug, info, warn};
 
@@ -47,8 +47,8 @@ const REWRITE_SYSTEM: &str =
      Respond ONLY with a JSON array of 1-3 rewritten queries: \
      [\"query1\", \"query2\"]";
 
-static JSON_OBJ_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)\{.*\}").unwrap());
-static JSON_ARR_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?s)\[.*\]").unwrap());
+static JSON_OBJ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\{.*\}").unwrap());
+static JSON_ARR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\[.*\]").unwrap());
 
 /// Metadata for one retrieval round.
 #[derive(Debug, Clone)]

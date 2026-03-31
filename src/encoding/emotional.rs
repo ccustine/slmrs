@@ -15,7 +15,7 @@
 //! Emotionally charged memories are stored more strongly (amygdala tagging pattern).
 //! Uses vader_sentiment crate (Rust port of Python's vaderSentiment).
 
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use std::collections::HashSet;
 use vader_sentiment::SentimentIntensityAnalyzer;
 
@@ -28,7 +28,7 @@ pub struct EmotionalTag {
     pub arousal: f64,
 }
 
-static POSITIVE_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
+static POSITIVE_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "love", "amazing", "wonderful", "great", "happy", "fantastic",
         "excellent", "beautiful", "awesome", "brilliant", "incredible",
@@ -36,7 +36,7 @@ static POSITIVE_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
     ].into_iter().collect()
 });
 
-static NEGATIVE_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
+static NEGATIVE_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "hate", "terrible", "horrible", "awful", "bad", "worst",
         "angry", "frustrated", "disappointed", "sad", "miserable",

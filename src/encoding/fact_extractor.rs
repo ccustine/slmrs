@@ -18,7 +18,7 @@
 //!   DATE_RE, ENTITY_RE, QUOTED_RE, OPINION_MARKERS, EXPERIENCE_MARKERS,
 //!   TEMPORAL_MARKERS, EMOTIONAL_KEYWORDS, _FILLER_PREFIXES
 
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +27,7 @@ use crate::models::{AtomicFact, FactType, MemoryLifecycle, SignalType, new_id, n
 
 // Regex patterns for date extraction.
 
-static DATE_RE: Lazy<Regex> = Lazy::new(|| {
+static DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)",
         r"\b(\d{4}-\d{2}-\d{2})",
@@ -41,35 +41,35 @@ static DATE_RE: Lazy<Regex> = Lazy::new(|| {
 
 // Entity extraction patterns.
 
-static ENTITY_RE: Lazy<Regex> = Lazy::new(|| {
+static ENTITY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([A-Z][a-z]+(?:\s[A-Z][a-z]+){0,3})\b").unwrap()
 });
 
-static QUOTED_RE: Lazy<Regex> = Lazy::new(|| {
+static QUOTED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#""([^"]+)""#).unwrap()
 });
 
 // Classification markers.
 
-static OPINION_MARKERS: Lazy<Regex> = Lazy::new(|| {
+static OPINION_MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:I think|I believe|I feel|in my opinion|I prefer|I like|I love|I hate|I want|I need|I wish|personally|my favorite|probably|seems like|might be|could be|I guess|thinks?|believes?|prefers?|preferred|likes?|liked|loves?|loved|hates?|hated|overrated|underrated|best|worst|favorite|should|shouldn't|ought to|better|rather)\b"
     ).unwrap()
 });
 
-static EXPERIENCE_MARKERS: Lazy<Regex> = Lazy::new(|| {
+static EXPERIENCE_MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:I went|I visited|I saw|I met|I did|I made|I had|I was|we went|we visited|we had|I've been|I've done|I used to|I remember|I once|last time I|when I was|my experience)\b"
     ).unwrap()
 });
 
-static TEMPORAL_MARKERS: Lazy<Regex> = Lazy::new(|| {
+static TEMPORAL_MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:deadline|due date|expires?|scheduled|appointment|meeting|on \w+day|at \d{1,2}:\d{2}|by \w+|until|before|after|in \d+ (?:days?|weeks?|months?|years?)|next week|next month|this weekend|tomorrow|yesterday)\b"
     ).unwrap()
 });
 
-static EMOTIONAL_KEYWORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
+static EMOTIONAL_KEYWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "love", "hate", "amazing", "terrible", "wonderful", "awful", "excited",
         "angry", "happy", "sad", "scared", "thrilled", "devastated", "furious",
@@ -86,7 +86,7 @@ const FILLER_PREFIXES: &[&str] = &[
 
 // Stop words for entity filtering.
 
-static ENTITY_STOP_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
+static ENTITY_STOP_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "the", "this", "that", "these", "those", "what", "when", "where",
         "which", "how", "who", "why", "also", "then", "just", "very",
@@ -115,7 +115,7 @@ static ENTITY_STOP_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
 
 /// Split text into sentences using punctuation boundaries.
 pub fn split_sentences(text: &str) -> Vec<String> {
-    static SENT_RE: Lazy<Regex> = Lazy::new(|| {
+    static SENT_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?<=[.!?])\s+").unwrap()
     });
     SENT_RE.split(text.trim())

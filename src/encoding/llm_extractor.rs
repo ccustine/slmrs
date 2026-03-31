@@ -11,7 +11,7 @@
 //! no results.
 
 use regex::Regex;
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use serde::Deserialize;
 use tracing::{debug, info, warn};
 
@@ -56,7 +56,7 @@ Respond ONLY with a JSON array. Example:
 \"referenced_date\":null,\"importance\":5,\"confidence\":0.8}]";
 
 /// Regex to extract a JSON array from potentially wrapped LLM output.
-static JSON_ARRAY_RE: Lazy<Regex> = Lazy::new(|| {
+static JSON_ARRAY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\[.*\]").unwrap()
 });
 

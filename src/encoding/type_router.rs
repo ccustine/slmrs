@@ -12,26 +12,26 @@
 //! state is needed for Mode A keyword classification.
 //! Regex patterns match Python's OPINION_MARKERS, TEMPORAL_MARKERS, EPISODIC_MARKERS.
 
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::models::{AtomicFact, FactType};
 
 // Keyword patterns for Mode A classification.
 
-static OPINION_MARKERS: Lazy<Regex> = Lazy::new(|| {
+static OPINION_MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(think|believe|feel|prefer|like|love|hate|dislike|enjoy|opinion|seems?|probably|maybe|might|could be|i guess|personally|in my view|i'd say)\b"
     ).unwrap()
 });
 
-static TEMPORAL_MARKERS: Lazy<Regex> = Lazy::new(|| {
+static TEMPORAL_MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(scheduled|deadline|appointment|planned|tomorrow|next week|next month|upcoming|due date|starts?|ends?|will happen|going to|plan to)\b"
     ).unwrap()
 });
 
-static EPISODIC_MARKERS: Lazy<Regex> = Lazy::new(|| {
+static EPISODIC_MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(went|visited|traveled|attended|met|saw|did|happened|occurred|took place|experienced)\b"
     ).unwrap()

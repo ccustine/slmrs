@@ -18,40 +18,40 @@
 //! from session dates and fact content.
 
 use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::models::AtomicFact;
 
 // Compiled regex patterns.
 
-static ISO_DATE_RE: Lazy<Regex> = Lazy::new(|| {
+static ISO_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(\d{4})-(\d{2})-(\d{2})\b").unwrap()
 });
 
-static US_DATE_RE: Lazy<Regex> = Lazy::new(|| {
+static US_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b").unwrap()
 });
 
-static WRITTEN_DATE_RE: Lazy<Regex> = Lazy::new(|| {
+static WRITTEN_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s*(\d{4})\b"
     ).unwrap()
 });
 
-static AGO_RE: Lazy<Regex> = Lazy::new(|| {
+static AGO_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(\d+)\s+(days?|weeks?|months?|years?)\s+ago\b").unwrap()
 });
 
-static IN_FUTURE_RE: Lazy<Regex> = Lazy::new(|| {
+static IN_FUTURE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bin\s+(\d+)\s+(days?|weeks?|months?|years?)\b").unwrap()
 });
 
-static RELATIVE_RE: Lazy<Regex> = Lazy::new(|| {
+static RELATIVE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(last|next|this)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|month|year)\b").unwrap()
 });
 
-static DURATION_RE: Lazy<Regex> = Lazy::new(|| {
+static DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bfrom\s+(.+?)\s+to\s+(.+?)(?:\.|,|;|$)").unwrap()
 });
 

@@ -12,7 +12,7 @@
 //! Regex patterns and priority order match Python's signal_inference.py.
 //! Used to adjust retrieval channel weights based on content type.
 
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 use std::collections::HashMap;
 
@@ -20,31 +20,31 @@ use crate::models::SignalType;
 
 // Compiled patterns for each signal type.
 
-static EMOTIONAL_RE: Lazy<Regex> = Lazy::new(|| {
+static EMOTIONAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(happy|sad|angry|frustrated|excited|worried|anxious|love|hate|afraid|grateful|disappointed|thrilled|upset|feeling|emotion|mood)\b"
     ).unwrap()
 });
 
-static TEMPORAL_RE: Lazy<Regex> = Lazy::new(|| {
+static TEMPORAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(when|date|time|schedule|deadline|tomorrow|yesterday|last week|next month|ago|soon|later|earlier|january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
     ).unwrap()
 });
 
-static OPINION_RE: Lazy<Regex> = Lazy::new(|| {
+static OPINION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(think|believe|prefer|opinion|recommend|suggest|should|better|worse|best|worst|favorite|in my view|personally|i feel|i guess)\b"
     ).unwrap()
 });
 
-static REQUEST_RE: Lazy<Regex> = Lazy::new(|| {
+static REQUEST_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(please|could you|would you|can you|help|need|want|looking for|searching|find|tell me|show me|remind me|remember)\b"
     ).unwrap()
 });
 
-static SOCIAL_RE: Lazy<Regex> = Lazy::new(|| {
+static SOCIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(friend|family|colleague|partner|boss|team|relationship|together|married|dating|met with|call|message|email|chat)\b"
     ).unwrap()

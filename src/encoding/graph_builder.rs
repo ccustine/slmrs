@@ -20,7 +20,7 @@
 //!   TEMPORAL_MAX_HOURS=168.0, CAUSAL_WEIGHT=0.8, ENTITY_WEIGHT=1.0
 
 use chrono::NaiveDate;
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 use std::collections::HashSet;
 
@@ -41,7 +41,7 @@ const ENTITY_WEIGHT: f64 = 1.0;
 const CAUSAL_WEIGHT: f64 = 0.8;
 
 /// Causal cue patterns.
-static CAUSAL_CUES: Lazy<Vec<Regex>> = Lazy::new(|| {
+static CAUSAL_CUES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"(?i)\bbecause of\b",
         r"(?i)\bas a result\b",

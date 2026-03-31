@@ -21,7 +21,7 @@
 //!   JARO_WINKLER_AUTO_MERGE = 0.85
 //!   JARO_WINKLER_LLM_FLOOR = 0.70
 
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use tracing::{debug, info, warn};
@@ -36,7 +36,7 @@ pub const JARO_WINKLER_AUTO_MERGE: f64 = 0.85;
 /// Below this, never merge even with LLM confirmation.
 pub const JARO_WINKLER_LLM_FLOOR: f64 = 0.70;
 
-static PRONOUNS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
+static PRONOUNS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "he", "she", "they", "him", "her", "them", "his", "hers", "their",
         "himself", "herself", "themselves", "it", "its", "i", "me", "my",
@@ -59,7 +59,7 @@ const EVENT_MARKERS: &[&str] = &[
     "Election", "War", "Match", "Game", "Concert", "Wedding",
 ];
 
-static PERSON_RE: Lazy<Regex> = Lazy::new(|| {
+static PERSON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Z][a-z]+( [A-Z][a-z]+)?$").unwrap()
 });
 
@@ -298,7 +298,7 @@ impl EntityResolver {
         };
 
         // Parse JSON object from response
-        static JSON_OBJ_RE: Lazy<Regex> = Lazy::new(|| {
+        static JSON_OBJ_RE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?s)\{.*\}").unwrap()
         });
 
