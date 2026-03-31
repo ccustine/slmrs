@@ -481,6 +481,9 @@ pub fn create_all_tables(conn: &Connection) -> anyhow::Result<()> {
     // --- V3.2 schema extension (additive only) ---
     super::schema_v32::create_v32_tables(conn)?;
 
+    // --- Learning subsystem tables ---
+    super::schema_learning::create_learning_tables(conn)?;
+
     // Seed schema version on first run
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM schema_version",
