@@ -153,6 +153,14 @@ pub fn encode(
         fact.importance = (fact.importance + boost).min(1.0);
     }
 
+    // Step 12: Initialize Langevin positions (Strategy A - near origin)
+    for fact in &mut final_facts {
+        fact.langevin_position = Some(
+            crate::math::langevin::LangevinDynamics::init_langevin_position(8)
+                .iter().map(|&x| x as f32).collect()
+        );
+    }
+
     EncodingResult {
         facts: final_facts,
         edges,

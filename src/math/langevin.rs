@@ -40,6 +40,14 @@ const DELTA: f64 = 0.5;   // Importance STRENGTHENS confinement
 const MAX_NORM: f64 = 0.99; // Clamp radius < 1 (open ball)
 const EPS: f64 = 1e-8;
 
+/// Number of burn-in steps for backfill (Strategy C).
+/// Python source: core/maintenance.py -> _BACKFILL_BURN_IN_STEPS
+pub const BACKFILL_BURN_IN_STEPS: usize = 50;
+
+/// Default Langevin dimension.
+/// Python source: core/maintenance.py -> _LANGEVIN_DIM
+pub const LANGEVIN_DIM: usize = 8;
+
 // ---------------------------------------------------------------------------
 // LangevinDynamics
 // ---------------------------------------------------------------------------
@@ -154,6 +162,95 @@ impl LangevinDynamics {
         // Linear: radius 0 -> weight 1.0, radius MAX_NORM -> weight 0.0
         let weight = 1.0 - radius / MAX_NORM;
         weight.clamp(0.0, 1.0)
+    }
+
+    /// Initialize a Langevin position near the origin for a new fact (Strategy A).
+    ///
+    /// Python source: core/store_pipeline.py -> _init_langevin_position()
+    ///
+    /// Small random perturbation ensures each fact gets a unique position
+    /// while staying deep in the ACTIVE zone (radius < 0.3).
+    pub fn init_langevin_position(dim: usize) -> Vec<f64> {
+        const INIT_LANGEVIN_RADIUS: f64 = 0.05;
+        let mut rng = rand::rng();
+        let mut direction: Vec<f64> = (0..dim)
+            .map(|_| StandardNormal.sample(&mut rng))
+            .collect();
+        let n = norm(&direction);
+        if n < EPS {
+            direction = vec![1.0; dim];
+            let n2 = norm(&direction);
+            for d in &mut direction {
+                *d /= n2;
+            }
+        } else {
+            for d in &mut direction {
+                *d /= n;
+            }
+        }
+        for d in &mut direction {
+            *d *= INIT_LANGEVIN_RADIUS;
+        }
+        direction
+    }
+
+    /// Compute metadata-aware equilibrium radius (Strategy B).
+    ///
+    /// Python source: core/maintenance.py -> _compute_equilibrium_radius()
+    ///
+    /// Uses the Langevin potential coefficients to estimate where a fact
+    /// would settle if it had been in the dynamics from the start.
+    ///
+    /// r_eq = sqrt(T * dim / (2 * effective_alpha))
+    pub fn compute_equilibrium_radius(
+        access_count: i32,
+        age_days: f64,
+        importance: f64,
+        temperature: f64,
+        dim: usize,
+    ) -> f64 {
+        let effective_alpha = ALPHA
+            + BETA * ((access_count as f64) + 1.0).ln() / 10.0
+            - GAMMA * age_days.min(365.0) / 365.0
+            + DELTA * importance;
+        let effective_alpha = effective_alpha.max(0.1);
+        let r_eq = (temperature * dim as f64 / (2.0 * effective_alpha)).sqrt();
+        r_eq.min(MAX_NORM * 0.95)
+    }
+
+    /// Create a metadata-aware initial position (Strategy B).
+    ///
+    /// Python source: core/maintenance.py -> _seed_langevin_position()
+    ///
+    /// Places the fact at the equilibrium radius with a random direction.
+    pub fn seed_langevin_position(
+        access_count: i32,
+        age_days: f64,
+        importance: f64,
+        temperature: f64,
+        dim: usize,
+    ) -> Vec<f64> {
+        let r_eq = Self::compute_equilibrium_radius(access_count, age_days, importance, temperature, dim);
+        let mut rng = rand::rng();
+        let mut direction: Vec<f64> = (0..dim)
+            .map(|_| StandardNormal.sample(&mut rng))
+            .collect();
+        let n = norm(&direction);
+        if n < EPS {
+            direction = vec![1.0; dim];
+            let n2 = norm(&direction);
+            for d in &mut direction {
+                *d /= n2;
+            }
+        } else {
+            for d in &mut direction {
+                *d /= n;
+            }
+        }
+        for d in &mut direction {
+            *d *= r_eq;
+        }
+        direction
     }
 
     /// Potential energy at a given position with metadata modulation.
@@ -313,5 +410,47 @@ mod tests {
         let cf = conformal_factor(&[0.0; 4]);
         // lambda = 2 / (1 - 0) = 2.0
         assert!((cf - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_init_langevin_position_in_active_zone() {
+        let pos = LangevinDynamics::init_langevin_position(8);
+        assert_eq!(pos.len(), 8);
+        let r = norm(&pos);
+        assert!(r < RADIUS_ACTIVE, "init position radius {} should be < {} (ACTIVE zone)", r, RADIUS_ACTIVE);
+        assert!(r > 0.0, "init position should not be at origin");
+    }
+
+    #[test]
+    fn test_seed_langevin_position_dimensions() {
+        let pos = LangevinDynamics::seed_langevin_position(10, 30.0, 0.5, 0.3, 8);
+        assert_eq!(pos.len(), 8);
+        let r = norm(&pos);
+        assert!(r < MAX_NORM, "seeded position should be inside unit ball");
+    }
+
+    #[test]
+    fn test_equilibrium_radius_increases_with_age() {
+        let r_new = LangevinDynamics::compute_equilibrium_radius(0, 0.0, 0.5, 0.3, 8);
+        let r_old = LangevinDynamics::compute_equilibrium_radius(0, 300.0, 0.5, 0.3, 8);
+        assert!(r_old > r_new, "older facts should have larger equilibrium radius (further from center)");
+    }
+
+    #[test]
+    fn test_equilibrium_radius_decreases_with_access() {
+        let r_low = LangevinDynamics::compute_equilibrium_radius(0, 30.0, 0.5, 0.3, 8);
+        let r_high = LangevinDynamics::compute_equilibrium_radius(100, 30.0, 0.5, 0.3, 8);
+        assert!(r_high < r_low, "frequently accessed facts should have smaller equilibrium radius (closer to center)");
+    }
+
+    #[test]
+    fn test_backfill_burn_in_converges() {
+        let mut pos = LangevinDynamics::seed_langevin_position(5, 60.0, 0.3, 0.3, 8);
+        let ld = LangevinDynamics::new(0.01, 0.3, 8);
+        for _ in 0..BACKFILL_BURN_IN_STEPS {
+            ld.step(&mut pos, 5, 60.0, 0.3);
+        }
+        let r = norm(&pos);
+        assert!(r < MAX_NORM, "position should remain in unit ball after burn-in");
     }
 }

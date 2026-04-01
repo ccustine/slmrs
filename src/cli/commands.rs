@@ -110,7 +110,10 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
         fisher_mean: None,
         fisher_variance: None,
         lifecycle: MemoryLifecycle::Active,
-        langevin_position: None,
+        langevin_position: Some(
+            crate::math::langevin::LangevinDynamics::init_langevin_position(8)
+                .iter().map(|&x| x as f32).collect()
+        ),
         emotional_valence: 0.0,
         emotional_arousal: 0.0,
         signal_type: SignalType::Factual,

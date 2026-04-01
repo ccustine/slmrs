@@ -249,6 +249,12 @@ impl MemoryEngine {
                 }
             }
 
+            // Strategy A: initialize Langevin position near origin (ACTIVE zone)
+            fact.langevin_position = Some(
+                crate::math::langevin::LangevinDynamics::init_langevin_position(8)
+                    .iter().map(|&x| x as f32).collect()
+            );
+
             self.db.store_fact(fact)?;
             fact_ids.push(fact.fact_id.clone());
         }
