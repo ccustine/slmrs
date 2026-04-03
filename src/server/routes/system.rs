@@ -76,7 +76,6 @@ pub async fn set_mode(
     };
 
     let mut engine = state.engine.lock().await;
-    let old_mode = engine.config.mode.as_str().to_uppercase();
 
     let updated = SLMConfig::for_mode(
         new_mode,
@@ -94,10 +93,10 @@ pub async fn set_mode(
         return Json(json!({ "error": format!("Failed to save config: {}", e) }));
     }
 
-    engine.config.mode = new_mode;
+    let old_mode = engine.switch_mode(new_mode);
 
     Json(json!({
-        "previous_mode": old_mode,
+        "previous_mode": old_mode.as_str().to_uppercase(),
         "current_mode": new_mode.as_str().to_uppercase(),
     }))
 }

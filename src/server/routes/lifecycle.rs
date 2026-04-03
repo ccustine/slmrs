@@ -89,7 +89,7 @@ pub async fn lifecycle_compact(
         // Apply transitions: delete archived facts
         for fact in &facts {
             if fact.lifecycle == MemoryLifecycle::Archived {
-                let _ = engine.db.delete_fact(&fact.fact_id);
+                let _ = engine.delete(&fact.fact_id, "lifecycle_compact");
             }
         }
     }

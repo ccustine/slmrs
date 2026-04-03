@@ -44,7 +44,6 @@ impl HelpOverlay {
             binding("Tab", "Toggle sidebar / main panel focus"),
             binding("?", "Toggle this help"),
             binding("/", "Open command palette"),
-            binding("e", "Toggle events overlay (when sidebar focused)"),
             binding("q", "Quit"),
             binding("1-5", "Jump to sidebar section (when sidebar focused)"),
             Line::from(""),

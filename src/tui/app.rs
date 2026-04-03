@@ -216,10 +216,6 @@ impl App {
                 self.command_palette.open();
                 return;
             }
-            KeyCode::Char('e') if modifiers.contains(KeyModifiers::NONE) && self.sidebar_focused => {
-                self.events_overlay.toggle();
-                return;
-            }
             KeyCode::Char('q') => {
                 self.should_quit = true;
                 return;
@@ -335,9 +331,10 @@ impl App {
     }
 
     fn render(&mut self, frame: &mut Frame) {
-        let [header, body, footer] = Layout::vertical([
+        let [header, body, events_area, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Fill(1),
+            Constraint::Length(8),
             Constraint::Length(1),
         ])
         .areas(frame.area());
@@ -378,6 +375,9 @@ impl App {
             ActiveView::Export => self.export_view.render(frame, main),
         }
 
+        // Events panel (always visible, above status bar)
+        self.events_overlay.render(frame, events_area);
+
         // Status bar
         let fact_count = self.engine.db.get_fact_count(&self.engine.profile_id).unwrap_or(0);
         status_bar::render(frame, footer, &status_bar::StatusBarData {
@@ -389,7 +389,6 @@ impl App {
         });
 
         // Overlays (rendered last, on top of everything)
-        self.events_overlay.render(frame, frame.area());
         self.help_overlay.render(frame, frame.area());
         self.command_palette.render(frame, frame.area());
     }

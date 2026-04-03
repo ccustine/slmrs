@@ -3,10 +3,10 @@
 
 use std::collections::VecDeque;
 
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, List, ListItem};
+use ratatui::widgets::{Block, List, ListItem};
 
 use crate::server::event_bus::Event;
 use crate::tui::theme;
@@ -43,20 +43,6 @@ impl EventsOverlay {
     }
 
     pub fn render(&self, frame: &mut ratatui::Frame, area: Rect) {
-        if !self.visible {
-            return;
-        }
-
-        // Bottom 30% of screen
-        let [_top, events_area] = Layout::vertical([
-            Constraint::Percentage(70),
-            Constraint::Percentage(30),
-        ])
-        .areas(area);
-
-        // Clear the area behind the overlay
-        frame.render_widget(Clear, events_area);
-
         let items: Vec<ListItem> = self
             .events
             .iter()
@@ -89,7 +75,7 @@ impl EventsOverlay {
                 .style(Style::new().bg(theme::SURFACE)),
         );
 
-        frame.render_widget(list, events_area);
+        frame.render_widget(list, area);
     }
 }
 

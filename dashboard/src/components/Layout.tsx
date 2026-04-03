@@ -3,6 +3,7 @@ import {
   LayoutDashboard, Brain, Search, Network, Users, Settings,
   Activity, Shield, Scale, Gauge, Heart, Database
 } from 'lucide-react';
+import EventsPanel from './EventsPanel';
 
 const tabs = [
   { path: '/', label: 'Overview', icon: LayoutDashboard },
@@ -22,7 +23,7 @@ const tabs = [
 
 export default function Layout() {
   return (
-    <div className="flex min-h-screen">
+    <div className="flex h-screen">
       {/* Sidebar */}
       <nav className="w-56 bg-slate-900 border-r border-slate-700 flex flex-col">
         <div className="p-4 border-b border-slate-700">
@@ -53,12 +54,15 @@ export default function Layout() {
         </div>
       </nav>
 
-      {/* Main content */}
-      <main className="flex-1 bg-slate-950 overflow-y-auto">
-        <div className="p-6 max-w-7xl mx-auto">
-          <Outlet />
-        </div>
-      </main>
+      {/* Main content + events panel */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <main className="flex-1 bg-slate-950 overflow-y-auto">
+          <div className="p-6 max-w-7xl mx-auto">
+            <Outlet />
+          </div>
+        </main>
+        <EventsPanel />
+      </div>
     </div>
   );
 }

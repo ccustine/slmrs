@@ -48,7 +48,7 @@ impl RecentView {
             KeyCode::Char('d') => {
                 if let Some(idx) = self.list_state.selected() {
                     if let Some(fact) = self.facts.get(idx) {
-                        let _ = engine.db.delete_fact(&fact.fact_id);
+                        let _ = engine.delete(&fact.fact_id, "tui");
                         self.facts.remove(idx);
                         if idx >= self.facts.len() && !self.facts.is_empty() {
                             self.list_state.select(Some(self.facts.len() - 1));

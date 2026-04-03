@@ -64,7 +64,7 @@ impl SearchView {
             return;
         }
 
-        match engine.db.search_fts(&self.query, 50) {
+        match engine.search(&self.query, 50) {
             Ok(facts) => {
                 self.results = facts;
                 if !self.results.is_empty() {

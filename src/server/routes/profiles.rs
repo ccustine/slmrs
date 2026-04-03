@@ -127,14 +127,13 @@ pub async fn switch_profile(
         Err(e) => return Json(json!({ "error": format!("Failed to load config: {}", e) })),
     };
 
-    let old_profile = engine.profile_id.clone();
     config.active_profile = body.profile_id.clone();
 
     if let Err(e) = config.save(None) {
         return Json(json!({ "error": format!("Failed to save config: {}", e) }));
     }
 
-    engine.profile_id = body.profile_id.clone();
+    let old_profile = engine.switch_profile(&body.profile_id);
 
     Json(json!({
         "switched": true,

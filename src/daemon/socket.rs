@@ -80,8 +80,11 @@ async fn handle_connection(
                 // prefix framing). We spawn an rmcp SlmrsServer on the
                 // stream, giving it its own MemoryEngine (cheap - just
                 // opens SQLite with WAL mode, shares the same DB file).
+                // The daemon's event bus is passed through so MCP operations
+                // emit events visible to TUI and other subscribers.
                 info!("Client upgrading to MCP session");
-                if let Err(e) = crate::mcp::server::run_on_stream(read, write).await {
+                let bus = Some(state.event_bus.clone());
+                if let Err(e) = crate::mcp::server::run_on_stream(read, write, bus).await {
                     warn!("MCP session ended with error: {:#}", e);
                 }
                 return Ok(());

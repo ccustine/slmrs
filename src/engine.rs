@@ -125,6 +125,19 @@ impl MemoryEngine {
         self.event_bus = Some(bus);
     }
 
+    /// Emit an event to the bus (no-op if no bus is attached).
+    pub fn emit_event(&self, event_type: &str, payload: serde_json::Value, source_agent: &str) {
+        if let Some(bus) = &self.event_bus {
+            bus.emit(Event {
+                event_id: new_id(),
+                event_type: event_type.to_string(),
+                payload,
+                source_agent: source_agent.to_string(),
+                timestamp: now_iso(),
+            });
+        }
+    }
+
     /// Check the trust gate for an agent before allowing a write operation.
     ///
     /// Python source: trust/gates.py - check_write_gate()
@@ -323,19 +336,11 @@ impl MemoryEngine {
         let _ = self.db.record_engagement(&self.profile_id, "store", 1.0);
 
         // Emit memory.stored event
-        if let Some(bus) = &self.event_bus {
-            bus.emit(Event {
-                event_id: new_id(),
-                event_type: "memory.stored".into(),
-                payload: serde_json::json!({
-                    "fact_ids": fact_ids,
-                    "memory_id": memory_id,
-                    "extraction_mode": extraction_mode,
-                }),
-                source_agent: agent_id.to_string(),
-                timestamp: now_iso(),
-            });
-        }
+        self.emit_event("memory.stored", serde_json::json!({
+            "fact_ids": fact_ids,
+            "memory_id": memory_id,
+            "extraction_mode": extraction_mode,
+        }), agent_id);
 
         Ok(StoreResult {
             fact_ids,
@@ -444,19 +449,11 @@ impl MemoryEngine {
             let result_count = results.len();
 
             // Emit memory.recalled event
-            if let Some(bus) = &self.event_bus {
-                bus.emit(Event {
-                    event_id: new_id(),
-                    event_type: "memory.recalled".into(),
-                    payload: serde_json::json!({
-                        "query": query,
-                        "result_count": result_count,
-                        "retrieval_mode": "agentic",
-                    }),
-                    source_agent: "engine".into(),
-                    timestamp: now_iso(),
-                });
-            }
+            self.emit_event("memory.recalled", serde_json::json!({
+                "query": query,
+                "result_count": result_count,
+                "retrieval_mode": "agentic",
+            }), "engine");
 
             Ok(RecallResult {
                 response: RecallResponse {
@@ -500,19 +497,11 @@ impl MemoryEngine {
             self.record_implicit_feedback(query, &response.results);
 
             // Emit memory.recalled event
-            if let Some(bus) = &self.event_bus {
-                bus.emit(Event {
-                    event_id: new_id(),
-                    event_type: "memory.recalled".into(),
-                    payload: serde_json::json!({
-                        "query": query,
-                        "result_count": response.results.len(),
-                        "retrieval_mode": "standard",
-                    }),
-                    source_agent: "engine".into(),
-                    timestamp: now_iso(),
-                });
-            }
+            self.emit_event("memory.recalled", serde_json::json!({
+                "query": query,
+                "result_count": response.results.len(),
+                "retrieval_mode": "standard",
+            }), "engine");
 
             Ok(RecallResult {
                 response,
@@ -612,6 +601,91 @@ impl MemoryEngine {
 
         // Record engagement event
         let _ = self.db.record_engagement(pid, "recall", 1.0);
+    }
+
+    /// Delete a fact by ID. Emits a `memory.deleted` event and logs an audit entry.
+    ///
+    /// Returns true if the fact was found and deleted, false if not found.
+    pub fn delete(&self, fact_id: &str, agent_id: &str) -> Result<bool> {
+        let deleted = self.db.delete_fact(fact_id)?;
+
+        if deleted {
+            let audit = ComplianceAuditEntry {
+                audit_id: new_id(),
+                profile_id: self.profile_id.clone(),
+                action: "delete".into(),
+                target_type: "fact".into(),
+                target_id: fact_id.to_string(),
+                details: format!("Deleted by {}", agent_id),
+                timestamp: now_iso(),
+            };
+            let _ = self.db.store_audit_entry(&audit);
+
+            self.emit_event("memory.deleted", serde_json::json!({
+                "fact_id": fact_id,
+            }), agent_id);
+        }
+
+        Ok(deleted)
+    }
+
+    /// Update a fact's content by ID. Emits a `memory.updated` event and logs an audit entry.
+    ///
+    /// Returns true if the fact was found and updated, false if not found.
+    pub fn update(&self, fact_id: &str, content: &str, agent_id: &str) -> Result<bool> {
+        let updated = self.db.update_fact_content(fact_id, content)?;
+
+        if updated {
+            let audit = ComplianceAuditEntry {
+                audit_id: new_id(),
+                profile_id: self.profile_id.clone(),
+                action: "update".into(),
+                target_type: "fact".into(),
+                target_id: fact_id.to_string(),
+                details: format!("Updated by {}", agent_id),
+                timestamp: now_iso(),
+            };
+            let _ = self.db.store_audit_entry(&audit);
+
+            self.emit_event("memory.updated", serde_json::json!({
+                "fact_id": fact_id,
+            }), agent_id);
+        }
+
+        Ok(updated)
+    }
+
+    /// Full-text search via FTS5. Emits a `search.executed` event.
+    pub fn search(&self, query: &str, limit: i64) -> Result<Vec<AtomicFact>> {
+        let facts = self.db.search_fts(query, limit)?;
+
+        self.emit_event("search.executed", serde_json::json!({
+            "query": query,
+            "result_count": facts.len(),
+        }), "engine");
+
+        Ok(facts)
+    }
+
+    /// Switch the active profile. Emits a `system.profile_switched` event.
+    pub fn switch_profile(&mut self, new_profile: &str) -> String {
+        let old = std::mem::replace(&mut self.profile_id, new_profile.to_string());
+        self.emit_event("system.profile_switched", serde_json::json!({
+            "previous_profile": old,
+            "current_profile": new_profile,
+        }), "engine");
+        old
+    }
+
+    /// Switch operating mode. Emits a `system.mode_changed` event.
+    pub fn switch_mode(&mut self, new_mode: Mode) -> Mode {
+        let old = self.config.mode;
+        self.config.mode = new_mode;
+        self.emit_event("system.mode_changed", serde_json::json!({
+            "previous_mode": old.as_str(),
+            "current_mode": new_mode.as_str(),
+        }), "engine");
+        old
     }
 
     /// Evaluate content for auto-capture worthiness.

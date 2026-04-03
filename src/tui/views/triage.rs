@@ -64,7 +64,7 @@ impl TriageView {
             }
             KeyCode::Char('d') => {
                 let fact = &self.facts[self.current];
-                let _ = engine.db.delete_fact(&fact.fact_id);
+                let _ = engine.delete(&fact.fact_id, "tui");
                 self.facts.remove(self.current);
                 if self.current >= self.facts.len() && !self.facts.is_empty() {
                     self.current = self.facts.len() - 1;

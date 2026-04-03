@@ -41,7 +41,7 @@
 //! with ensure_engine() for lazy initialization on first tool call.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -60,6 +60,7 @@ use crate::learning::adaptive::{AdaptiveLearner, FeedbackInput};
 use crate::learning::outcome::{OutcomeTracker, OutcomeType};
 use crate::math::sheaf::SheafChecker;
 use crate::models::*;
+use crate::server::event_bus::EventBus;
 
 use super::tools::*;
 
@@ -73,6 +74,7 @@ type Engine = MemoryEngine;
 pub struct SlmrsServer {
     tool_router: ToolRouter<Self>,
     engine: Mutex<Option<Engine>>,
+    event_bus: Option<Arc<EventBus>>,
 }
 
 impl std::fmt::Debug for SlmrsServer {
@@ -86,7 +88,10 @@ impl SlmrsServer {
         let mut guard = self.engine.lock().map_err(|e| format!("lock poisoned: {e}"))?;
         if guard.is_none() {
             let config = SLMConfig::load(None).map_err(|e| format!("config load failed: {e}"))?;
-            let engine = MemoryEngine::initialize(config).map_err(|e| format!("engine init failed: {e}"))?;
+            let mut engine = MemoryEngine::initialize(config).map_err(|e| format!("engine init failed: {e}"))?;
+            if let Some(bus) = &self.event_bus {
+                engine.set_event_bus(bus.clone());
+            }
             *guard = Some(engine);
         }
         Ok(())
@@ -123,7 +128,13 @@ impl SlmrsServer {
         Self {
             tool_router: Self::tool_router(),
             engine: Mutex::new(None),
+            event_bus: None,
         }
+    }
+
+    pub fn with_event_bus(mut self, bus: Arc<EventBus>) -> Self {
+        self.event_bus = Some(bus);
+        self
     }
 
     // ======================================================================
@@ -215,7 +226,7 @@ impl SlmrsServer {
     #[tool(description = "Full-text search across memories using FTS5 with BM25 ranking")]
     fn search(&self, Parameters(p): Parameters<SearchParams>) -> String {
         let result = self.with_engine(|engine| {
-            let facts = engine.db.search_fts(&p.query, p.limit)
+            let facts = engine.search(&p.query, p.limit)
                 .map_err(|e| e.to_string())?;
 
             let items: Vec<serde_json::Value> = facts.iter().map(|f| {
@@ -346,21 +357,10 @@ impl SlmrsServer {
     #[tool(description = "Delete a specific memory by exact fact ID")]
     fn delete_memory(&self, Parameters(p): Parameters<DeleteMemoryParams>) -> String {
         let result = self.with_engine(|engine| {
-            let deleted = engine.db.delete_fact(&p.fact_id)
+            let deleted = engine.delete(&p.fact_id, &p.agent_id)
                 .map_err(|e| e.to_string())?;
 
             if deleted {
-                let audit = ComplianceAuditEntry {
-                    audit_id: new_id(),
-                    profile_id: engine.profile_id.clone(),
-                    action: "delete".into(),
-                    target_type: "fact".into(),
-                    target_id: p.fact_id.clone(),
-                    details: format!("Deleted via MCP by {}", p.agent_id),
-                    timestamp: now_iso(),
-                };
-                let _ = engine.db.store_audit_entry(&audit);
-
                 Ok(json!({
                     "success": true,
                     "deleted": p.fact_id,
@@ -388,21 +388,10 @@ impl SlmrsServer {
                 return Err("content cannot be empty".into());
             }
 
-            let updated = engine.db.update_fact_content(&p.fact_id, content)
+            let updated = engine.update(&p.fact_id, content, &p.agent_id)
                 .map_err(|e| e.to_string())?;
 
             if updated {
-                let audit = ComplianceAuditEntry {
-                    audit_id: new_id(),
-                    profile_id: engine.profile_id.clone(),
-                    action: "update".into(),
-                    target_type: "fact".into(),
-                    target_id: p.fact_id.clone(),
-                    details: format!("Updated via MCP by {}", p.agent_id),
-                    timestamp: now_iso(),
-                };
-                let _ = engine.db.store_audit_entry(&audit);
-
                 Ok(json!({
                     "success": true,
                     "fact_id": p.fact_id,
@@ -425,8 +414,7 @@ impl SlmrsServer {
     #[tool(description = "Switch the active memory profile")]
     fn switch_profile(&self, Parameters(p): Parameters<SwitchProfileParams>) -> String {
         let result = self.with_engine_mut(|engine| {
-            let old = engine.profile_id.clone();
-            engine.profile_id = p.profile_id.clone();
+            let old = engine.switch_profile(&p.profile_id);
 
             Ok(json!({
                 "success": true,
@@ -577,6 +565,11 @@ impl SlmrsServer {
                     .map_err(|e| e.to_string())?;
             }
 
+            engine.emit_event("engine.graph_built", json!({
+                "facts_processed": fact_count,
+                "edges_created": edge_count,
+            }), "engine");
+
             Ok(json!({
                 "success": true,
                 "facts_processed": fact_count,
@@ -616,7 +609,7 @@ impl SlmrsServer {
             let new_config = SLMConfig::for_mode(mode, None, ForModeOpts::default());
             let _ = new_config.save(None);
 
-            engine.config.mode = mode;
+            engine.switch_mode(mode);
 
             let desc = match mode {
                 Mode::A => "Local Guardian: zero LLM, full EU AI Act compliance",
@@ -894,6 +887,11 @@ impl SlmrsServer {
                 outcome_type,
                 ctx,
             );
+
+            engine.emit_event("learning.outcome", json!({
+                "outcome": p.outcome,
+                "outcome_id": ao.outcome_id,
+            }), "engine");
 
             Ok(json!({
                 "success": true,
@@ -1213,6 +1211,12 @@ impl SlmrsServer {
             let signal_count = engine.db.count_learning_signals(&engine.profile_id).unwrap_or(0);
             let phase = crate::learning::adaptive::LearningPhase::from_signal_count(signal_count as usize);
 
+            engine.emit_event("learning.feedback", json!({
+                "fact_id": p.fact_id,
+                "feedback": p.feedback,
+                "total_signals": signal_count,
+            }), "engine");
+
             Ok(json!({
                 "success": true,
                 "feedback_id": record.feedback_id,
@@ -1277,13 +1281,22 @@ pub async fn run_stdio() -> anyhow::Result<()> {
 /// on first tool call). The engine is cheap to create - it just opens the
 /// shared SQLite database in WAL mode.
 ///
+/// When an `EventBus` is provided, the engine will emit memory lifecycle
+/// events (store, recall) to the bus, making them visible to TUI and other
+/// subscribers.
+///
 /// Used by the daemon to serve MCP clients that connect over Unix socket.
-pub async fn run_on_stream<R, W>(read: R, write: W) -> anyhow::Result<()>
+pub async fn run_on_stream<R, W>(read: R, write: W, event_bus: Option<Arc<EventBus>>) -> anyhow::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let service = SlmrsServer::new()
+    let mut server = SlmrsServer::new();
+    if let Some(bus) = event_bus {
+        server = server.with_event_bus(bus);
+    }
+
+    let service = server
         .serve((read, write))
         .await
         .inspect_err(|e| {

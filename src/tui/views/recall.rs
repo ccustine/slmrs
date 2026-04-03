@@ -61,7 +61,7 @@ impl RecallView {
             KeyCode::Char('d') => {
                 if let Some(idx) = self.list_state.selected() {
                     if let Some(result) = self.results.get(idx) {
-                        let _ = engine.db.delete_fact(&result.fact.fact_id);
+                        let _ = engine.delete(&result.fact.fact_id, "tui");
                         self.results.remove(idx);
                         if idx >= self.results.len() && !self.results.is_empty() {
                             self.list_state.select(Some(self.results.len() - 1));

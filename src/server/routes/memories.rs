@@ -187,7 +187,7 @@ pub async fn update_memory(
 ) -> Json<Value> {
     let engine = state.engine.lock().await;
 
-    match engine.db.update_fact_content(&fact_id, &body.content) {
+    match engine.update(&fact_id, &body.content, "dashboard") {
         Ok(true) => Json(json!({
             "updated": true,
             "fact_id": fact_id,
@@ -205,7 +205,7 @@ pub async fn delete_memory(
 ) -> Json<Value> {
     let engine = state.engine.lock().await;
 
-    match engine.db.delete_fact(&fact_id) {
+    match engine.delete(&fact_id, "dashboard") {
         Ok(true) => Json(json!({ "deleted": true, "fact_id": fact_id })),
         Ok(false) => Json(json!({ "error": "not_found", "fact_id": fact_id })),
         Err(e) => Json(json!({ "error": e.to_string() })),
