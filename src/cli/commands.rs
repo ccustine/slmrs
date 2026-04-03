@@ -1780,6 +1780,191 @@ pub fn cmd_session_context(ctx: &CmdCtx, query: Option<&str>) -> Result<()> {
 /// Manage Claude Code hooks for invisible memory injection.
 ///
 /// Python source: hooks/claude_code_hooks.py -> install_hooks, remove_hooks, check_status
+// ---------------------------------------------------------------------------
+// re-embed
+// ---------------------------------------------------------------------------
+
+/// Re-embed facts that have wrong-dimension or missing embeddings.
+///
+/// Scans all facts, finds those with embedding byte lengths that don't match
+/// the majority (or a specified dimension), and re-embeds them using the
+/// current embedding model.
+pub fn cmd_re_embed(ctx: &CmdCtx, filter_dimension: Option<usize>, include_missing: bool, dry_run: bool) -> Result<()> {
+    use crate::llm::embeddings::EmbeddingService;
+
+    let rt = tokio::runtime::Runtime::new()?;
+    let profile_id = ctx.profile_id();
+    let all_facts = ctx.db().get_facts_by_profile(profile_id, 100_000)?;
+
+    if all_facts.is_empty() {
+        if ctx.json {
+            json_success("re-embed", json!({ "scanned": 0, "to_embed": 0 }));
+        } else {
+            println!("No facts found.");
+        }
+        return Ok(());
+    }
+
+    // Determine the dominant embedding byte length (the "correct" one)
+    let mut size_counts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for f in &all_facts {
+        if let Some(ref emb) = f.embedding {
+            *size_counts.entry(emb.len()).or_default() += 1;
+        }
+    }
+    let dominant_dim = size_counts.iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(dim, _)| *dim)
+        .unwrap_or(0);
+
+    // Collect facts to re-embed
+    let to_embed: Vec<_> = all_facts.iter().filter(|f| {
+        match &f.embedding {
+            Some(emb) => {
+                if let Some(target) = filter_dimension {
+                    // User specified: re-embed facts with this exact dimension
+                    emb.len() == target
+                } else {
+                    // Default: re-embed anything that doesn't match the dominant dimension
+                    emb.len() != dominant_dim
+                }
+            }
+            None => include_missing,
+        }
+    }).collect();
+
+    if to_embed.is_empty() {
+        if ctx.json {
+            json_success("re-embed", json!({
+                "scanned": all_facts.len(),
+                "dominant_dimension": dominant_dim,
+                "to_embed": 0,
+                "message": "All embeddings are consistent",
+            }));
+        } else {
+            println!("All {} facts have consistent embeddings (dimension {}).", all_facts.len(), dominant_dim);
+        }
+        return Ok(());
+    }
+
+    if dry_run {
+        // Group by current dimension for summary
+        let mut by_dim: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for f in &to_embed {
+            let key = match &f.embedding {
+                Some(emb) => format!("{}d", emb.len()),
+                None => "missing".to_string(),
+            };
+            *by_dim.entry(key).or_default() += 1;
+        }
+
+        if ctx.json {
+            json_success("re-embed", json!({
+                "scanned": all_facts.len(),
+                "dominant_dimension": dominant_dim,
+                "to_embed": to_embed.len(),
+                "dry_run": true,
+                "breakdown": by_dim,
+                "samples": to_embed.iter().take(10).map(|f| json!({
+                    "fact_id": f.fact_id,
+                    "current_dimension": f.embedding.as_ref().map(|e| e.len()),
+                    "content_preview": &f.content[..f.content.len().min(80)],
+                })).collect::<Vec<_>>(),
+            }));
+        } else {
+            println!("Dry run: would re-embed {} facts (scanned {})", to_embed.len(), all_facts.len());
+            println!("Dominant dimension: {}  Target: {}", dominant_dim, dominant_dim);
+            println!("\nBreakdown:");
+            for (dim, count) in &by_dim {
+                println!("  {}: {} facts", dim, count);
+            }
+            println!("\nRun without --dry-run to proceed.");
+        }
+        return Ok(());
+    }
+
+    if !ctx.engine.embedder.is_available() {
+        if ctx.json {
+            json_error("re-embed", "EMBEDDER_UNAVAILABLE",
+                "Embedding service not available. Check config or run 'slm warmup'.");
+        } else {
+            eprintln!("Embedding service not available.");
+        }
+        return Ok(());
+    }
+
+    if !ctx.json {
+        println!("Re-embedding {} facts...", to_embed.len());
+    }
+
+    let mut re_embedded = 0usize;
+    let mut failed = 0usize;
+
+    for (i, fact) in to_embed.iter().enumerate() {
+        if !ctx.json && (i + 1) % 10 == 0 {
+            println!("  [{}/{}]", i + 1, to_embed.len());
+        }
+
+        let texts = vec![fact.content.clone()];
+        match rt.block_on(ctx.engine.embedder.embed(&texts)) {
+            Ok(mut vecs) if !vecs.is_empty() && !vecs[0].is_empty() => {
+                let emb = vecs.remove(0);
+                let fisher = EmbeddingService::compute_fisher_params(&emb);
+
+                match ctx.db().update_fact_embedding(
+                    &fact.fact_id,
+                    &emb,
+                    &fisher.mean,
+                    &fisher.variance,
+                ) {
+                    Ok(true) => re_embedded += 1,
+                    Ok(false) => {
+                        if !ctx.json {
+                            eprintln!("  WARN: fact {} not found in DB", fact.fact_id);
+                        }
+                        failed += 1;
+                    }
+                    Err(e) => {
+                        if !ctx.json {
+                            eprintln!("  ERROR updating {}: {}", fact.fact_id, e);
+                        }
+                        failed += 1;
+                    }
+                }
+            }
+            Ok(_) => {
+                if !ctx.json {
+                    eprintln!("  ERROR: empty embedding for {}", fact.fact_id);
+                }
+                failed += 1;
+            }
+            Err(e) => {
+                if !ctx.json {
+                    eprintln!("  ERROR embedding {}: {}", fact.fact_id, e);
+                }
+                failed += 1;
+            }
+        }
+    }
+
+    if ctx.json {
+        json_success("re-embed", json!({
+            "scanned": all_facts.len(),
+            "re_embedded": re_embedded,
+            "failed": failed,
+            "dominant_dimension": dominant_dim,
+        }));
+    } else {
+        println!("\nDone. Re-embedded: {} | Failed: {}", re_embedded, failed);
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// hooks
+// ---------------------------------------------------------------------------
+
 /// cli/commands.py -> cmd_hooks()
 ///
 /// Installs SessionStart + Stop hooks into the Claude Code settings.json

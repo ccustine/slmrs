@@ -240,6 +240,27 @@ impl DatabaseManager {
         Ok(changed > 0)
     }
 
+    /// Update a fact's embedding and Fisher-Rao parameters.
+    pub fn update_fact_embedding(
+        &self,
+        fact_id: &str,
+        embedding: &[f32],
+        fisher_mean: &[f32],
+        fisher_variance: &[f32],
+    ) -> Result<bool> {
+        let emb_json = serde_json::to_string(embedding)?;
+        let mean_json = serde_json::to_string(fisher_mean)?;
+        let var_json = serde_json::to_string(fisher_variance)?;
+
+        let changed = self.conn.execute(
+            "UPDATE atomic_facts
+             SET embedding = ?1, fisher_mean = ?2, fisher_variance = ?3
+             WHERE fact_id = ?4",
+            params![emb_json, mean_json, var_json, fact_id],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Update a fact's confidence to a specific value, clamped to [0.1, 1.0].
     pub fn update_fact_confidence(&self, fact_id: &str, confidence: f64) -> Result<bool> {
         let clamped = confidence.clamp(0.1, 1.0);

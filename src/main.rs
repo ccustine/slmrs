@@ -183,6 +183,9 @@ fn main() {
         Command::ImportSessions { ref dir, ref since, dry_run, skip_llm } =>
             commands::cmd_import_sessions(&ctx, dir.as_deref(), since.as_deref(), dry_run, skip_llm),
 
+        Command::ReEmbed { dimension, include_missing, dry_run } =>
+            commands::cmd_re_embed(&ctx, dimension, include_missing, dry_run),
+
         Command::Hooks { ref action, ref config_dir } => commands::cmd_hooks(&ctx, action, config_dir.as_deref()),
 
         Command::Dashboard { port } => commands::cmd_dashboard(&ctx, port),

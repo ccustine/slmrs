@@ -244,6 +244,21 @@ pub enum Command {
         port: u16,
     },
 
+    /// Re-embed facts with wrong-dimension or missing embeddings
+    ReEmbed {
+        /// Only re-embed facts with this embedding dimension (byte length)
+        #[arg(long)]
+        dimension: Option<usize>,
+
+        /// Also re-embed facts with no embedding
+        #[arg(long)]
+        include_missing: bool,
+
+        /// Show what would be re-embedded without doing it
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Manage Claude Code hooks for invisible memory injection
     ///
     /// Python source: hooks/claude_code_hooks.py -> install_hooks, remove_hooks, check_status
