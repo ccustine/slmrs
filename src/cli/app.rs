@@ -8,9 +8,10 @@
 //! Subcommands match Python's CLI:
 //!   remember, recall, search, status, mode, profile, health, version,
 //!   export, compact, list, delete, trace, mcp, warmup, connect, doctor,
-//!   forget, update, observe, session-context, hooks
+//!   forget, update, observe, session-context, hooks, rebuild-fts, backup,
+//!   import-sessions, dashboard, daemon, re-embed, consolidate, migrate
 //!
-//! Python also has: setup, audit, dashboard
+//! Python also has: setup, audit
 //! which are not yet ported.
 
 use clap::{Parser, Subcommand};
@@ -92,7 +93,7 @@ pub enum Command {
 
     /// Profile management (list/switch/create)
     Profile {
-        /// Action: get, set, or list
+        /// Action: get, set, list, delete, or rename
         action: String,
 
         /// Profile name (for set/create)

@@ -5,26 +5,34 @@
 //! CmdCtx struct -> execution context (config + DB + profile, built per command)
 //!
 //! Command handlers:
-//!   cmd_remember() -> cmd_remember() in cli/commands.py
-//!   cmd_recall()   -> cmd_recall() in cli/commands.py
-//!   cmd_search()   -> cmd_search() in cli/commands.py
-//!   cmd_status()   -> cmd_status() in cli/commands.py
-//!   cmd_mode()     -> cmd_mode() in cli/commands.py
-//!   cmd_profile()  -> cmd_profile() in cli/commands.py
-//!   cmd_health()   -> cmd_health() in cli/commands.py
-//!   cmd_version()  -> handled inline in cli/main.py
-//!   cmd_export()   -> cmd_export() in cli/commands.py (GDPR Art. 15)
-//!   cmd_compact()  -> cmd_compact() in cli/commands.py
-//!   cmd_list()     -> cmd_list() in cli/commands.py
-//!   cmd_delete()   -> cmd_delete() in cli/commands.py
-//!   cmd_trace()    -> cmd_trace() in cli/commands.py
-//!   cmd_connect()  -> cmd_connect() in cli/commands.py -> IDEConnector
-//!   cmd_doctor()   -> cmd_doctor() in cli/commands.py
-//!   cmd_forget()   -> cmd_forget() in cli/commands.py
-//!   cmd_update()   -> cmd_update() in cli/commands.py
-//!   cmd_observe()  -> cmd_observe() in cli/commands.py
-//!   cmd_session_context() -> cmd_session_context() in cli/commands.py
+//!   cmd_remember()         -> cmd_remember() in cli/commands.py
+//!   cmd_recall()           -> cmd_recall() in cli/commands.py
+//!   cmd_search()           -> cmd_search() in cli/commands.py
+//!   cmd_status()           -> cmd_status() in cli/commands.py
+//!   cmd_mode()             -> cmd_mode() in cli/commands.py
+//!   cmd_profile()          -> cmd_profile() in cli/commands.py
+//!   cmd_health()           -> cmd_health() in cli/commands.py
+//!   cmd_version()          -> handled inline in cli/main.py
+//!   cmd_export()           -> cmd_export() in cli/commands.py (GDPR Art. 15)
+//!   cmd_compact()          -> cmd_compact() in cli/commands.py
+//!   cmd_list()             -> cmd_list() in cli/commands.py
+//!   cmd_delete()           -> cmd_delete() in cli/commands.py
+//!   cmd_trace()            -> cmd_trace() in cli/commands.py
+//!   cmd_warmup()           -> cmd_warmup() in cli/commands.py
+//!   cmd_connect()          -> cmd_connect() in cli/commands.py -> IDEConnector
+//!   cmd_consolidate()      -> cmd_consolidate() in cli/commands.py
+//!   cmd_migrate()          -> cmd_migrate() in cli/commands.py
+//!   cmd_doctor()           -> cmd_doctor() in cli/commands.py
+//!   cmd_rebuild_fts()      -> cmd_rebuild_fts() in cli/commands.py
+//!   cmd_forget()           -> cmd_forget() in cli/commands.py
+//!   cmd_update()           -> cmd_update() in cli/commands.py
+//!   cmd_observe()          -> cmd_observe() in cli/commands.py
+//!   cmd_backup()           -> infra/backup.py -> BackupManager
+//!   cmd_session_context()  -> cmd_session_context() in cli/commands.py
+//!   cmd_import_sessions()  -> cmd_import_sessions() in cli/commands.py
+//!   cmd_re_embed()         -> cmd_re_embed() in cli/commands.py
 //!   cmd_hooks()            -> cmd_hooks() in cli/commands.py -> hooks/claude_code_hooks.py
+//!   cmd_dashboard()        -> server/api.py (web dashboard entry point)
 
 use anyhow::{Context, Result};
 use serde_json::json;
