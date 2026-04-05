@@ -25,11 +25,11 @@ export default function Entities() {
   }, []);
 
   const filtered = entities
-    .filter((e) => !typeFilter || e.type === typeFilter)
+    .filter((e) => !typeFilter || e.entity_type === typeFilter)
     .sort((a, b) => {
       const mul = sortAsc ? 1 : -1;
       if (sortField === 'fact_count') return (a.fact_count - b.fact_count) * mul;
-      return a.name.localeCompare(b.name) * mul;
+      return (a.canonical_name || '').localeCompare(b.canonical_name || '') * mul;
     });
 
   const toggleSort = (field: 'fact_count' | 'name') => {
@@ -85,10 +85,10 @@ export default function Entities() {
             <p className="px-4 py-6 text-sm text-slate-500 text-center">No entities found</p>
           ) : (
             filtered.map((e: any, i: number) => (
-              <div key={e.id || i} className="grid grid-cols-[1fr_120px_100px] px-4 py-2.5 items-center">
-                <span className="text-sm text-white truncate">{e.name}</span>
-                <span className={`px-2 py-0.5 rounded text-xs w-fit ${TYPE_COLORS[e.type] || 'text-slate-400 bg-slate-700'}`}>
-                  {e.type}
+              <div key={e.entity_id || i} className="grid grid-cols-[1fr_120px_100px] px-4 py-2.5 items-center">
+                <span className="text-sm text-white truncate">{e.canonical_name}</span>
+                <span className={`px-2 py-0.5 rounded text-xs w-fit ${TYPE_COLORS[e.entity_type] || 'text-slate-400 bg-slate-700'}`}>
+                  {e.entity_type}
                 </span>
                 <span className="text-sm text-slate-300 text-right">{e.fact_count}</span>
               </div>

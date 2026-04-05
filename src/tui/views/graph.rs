@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::engine::MemoryEngine;
-use crate::models::{AtomicFact, EdgeType, FactType, GraphEdge};
+use crate::models::{AssociationEdge, AtomicFact, EdgeType, FactType, GraphEdge};
 use crate::tui::theme;
 use crate::tui::widgets::braille::{BrailleCanvas, CanvasDot};
 
@@ -63,14 +63,19 @@ impl GraphView {
             }
         }
 
-        // Load edges
+        // Load graph_edges + association_edges (merged)
+        let mut all_edges = Vec::new();
         match engine.db.get_edges_by_profile(&engine.profile_id) {
-            Ok(edges) => self.edges = edges,
-            Err(e) => {
-                tracing::error!("Failed to load graph edges: {}", e);
-                self.edges.clear();
-            }
+            Ok(edges) => all_edges.extend(edges),
+            Err(e) => tracing::error!("Failed to load graph edges: {}", e),
         }
+        match engine.db.get_all_association_edges(&engine.profile_id) {
+            Ok(assoc_edges) => {
+                all_edges.extend(assoc_edges.into_iter().map(association_to_graph_edge));
+            }
+            Err(e) => tracing::error!("Failed to load association edges: {}", e),
+        }
+        self.edges = all_edges;
 
         // Project to 2D and create dots
         self.project_dots();
@@ -372,6 +377,19 @@ fn edge_type_color(et: &EdgeType) -> ratatui::style::Color {
         EdgeType::Causal => theme::GREEN,
         EdgeType::Contradiction => theme::RED,
         EdgeType::Supersedes => theme::PURPLE,
+    }
+}
+
+/// Convert an AssociationEdge to a GraphEdge for unified rendering.
+fn association_to_graph_edge(ae: AssociationEdge) -> GraphEdge {
+    GraphEdge {
+        edge_id: ae.edge_id,
+        profile_id: ae.profile_id,
+        source_id: ae.source_fact_id,
+        target_id: ae.target_fact_id,
+        edge_type: EdgeType::Semantic, // cosine-similarity based
+        weight: ae.weight,
+        created_at: ae.created_at,
     }
 }
 

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::models::{EdgeType, GraphEdge};
 use crate::server::AppState;
 
 type SharedState = Arc<AppState>;
@@ -40,10 +41,22 @@ pub async fn get_graph(
         Err(e) => return Json(json!({ "error": e.to_string() })),
     };
 
-    let edges = match engine.db.get_edges_by_profile(profile_id) {
+    // Merge graph_edges + association_edges for complete connectivity
+    let mut edges: Vec<GraphEdge> = match engine.db.get_edges_by_profile(profile_id) {
         Ok(e) => e,
         Err(e) => return Json(json!({ "error": e.to_string() })),
     };
+    if let Ok(assoc_edges) = engine.db.get_all_association_edges(profile_id) {
+        edges.extend(assoc_edges.into_iter().map(|ae| GraphEdge {
+            edge_id: ae.edge_id,
+            profile_id: ae.profile_id,
+            source_id: ae.source_fact_id,
+            target_id: ae.target_fact_id,
+            edge_type: EdgeType::Semantic,
+            weight: ae.weight,
+            created_at: ae.created_at,
+        }));
+    }
 
     // Build node set from facts
     let mut node_ids: HashSet<String> = HashSet::new();
