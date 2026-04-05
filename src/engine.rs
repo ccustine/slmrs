@@ -303,6 +303,23 @@ impl MemoryEngine {
             }
         }
 
+        // V3.2: Build graph edges for newly stored facts against existing facts
+        {
+            let all_facts = self.db.get_facts_by_profile(&self.profile_id, 500)
+                .unwrap_or_default();
+            let new_fact_ids: std::collections::HashSet<&str> =
+                facts.iter().map(|f| f.fact_id.as_str()).collect();
+            let builder = encoding::graph_builder::GraphBuilder::new(&self.profile_id);
+            let edges = builder.build_edges_for_new(&facts, &all_facts, &new_fact_ids);
+            let edge_count = edges.len();
+            for edge in &edges {
+                let _ = self.db.store_edge(edge);
+            }
+            if edge_count > 0 {
+                info!("GraphBuilder created {} edges for {} new facts", edge_count, facts.len());
+            }
+        }
+
         // V3.2: Temporal validation (contradiction detection)
         if self.config.temporal_validator.enabled {
             let tv = encoding::temporal_validator::TemporalValidator::new(

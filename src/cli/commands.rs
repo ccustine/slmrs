@@ -133,6 +133,21 @@ pub fn cmd_remember(ctx: &CmdCtx, content: &str, tags: &str, _importance: Option
     // Update FTS index
     let _ = ctx.db().update_fact_content(&fact_id, content);
 
+    // Build graph edges for the new fact against existing facts
+    {
+        use crate::encoding::graph_builder::GraphBuilder;
+        use std::collections::HashSet;
+
+        let all_facts = ctx.db().get_facts_by_profile(ctx.profile_id(), 500)
+            .unwrap_or_default();
+        let new_ids: HashSet<&str> = [fact_id.as_str()].into_iter().collect();
+        let builder = GraphBuilder::new(ctx.profile_id());
+        let edges = builder.build_edges_for_new(&[fact.clone()], &all_facts, &new_ids);
+        for edge in &edges {
+            let _ = ctx.db().store_edge(edge);
+        }
+    }
+
     if ctx.json {
         json_success_with_actions(
             "remember",
