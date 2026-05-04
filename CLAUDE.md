@@ -151,7 +151,9 @@ These Python modules have no Rust equivalent yet, organized by priority.
 
 ### Medium Priority (quality and performance)
 
-- **Retrieval**: Entity graph in-memory adjacency cache (31s -> 500ms), ANN index, profile_channel, 2-round agentic retrieval with Mode A heuristic expansion (v3.3.20)
+- **Retrieval**: Entity graph in-memory adjacency cache (31s -> 500ms), ANN index, profile_channel, 2-round agentic retrieval with Mode A heuristic expansion (v3.3.20, `8c34fd7`), spreading activation hyperparameter recalibration (v3.3.21, `65f020b` - theta 0.5→0.2, top_m 7→20, tau_gate 0.12→0.05)
+- **Encoding**: Verbatim quality filter raised to 40 chars + 8 words minimum (v3.3.21, `65f020b`)
+- **CLI**: Async-first remember with `--sync` opt-in (v3.3.20, `57b591d`), observe debounce buffer + daemon routing (v3.3.27, `a848354`)
 - **Security**: HMAC fact-id markers on recalled facts (v3.4.x), redact_secrets 'high' aggression for JWT/PAT/API keys (v3.4.x)
 - **Math**: Ebbinghaus-Langevin coupling (`dynamics/ebbinghaus_langevin_coupling.py`), Ebbinghaus forgetting curves with lifecycle zones
 - **Encoding**: observation_builder, scene_builder, foresight, trigram entity detection (v3.4.x)
