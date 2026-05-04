@@ -14,6 +14,7 @@ This is NOT a reimagining or rewrite. When porting upstream fixes or features, m
 | Fork | github.com/ccustine/superlocalmemory |
 | Local Python clone | ~/development/superlocalmemory |
 | Base commit | `cd70c89` (v3.2.3, 2026-03-30). Upstream HEAD is v3.4.39 (`6c5e9b2`) as of 2026-05-03. |
+| License boundary | Upstream changed Elastic-2.0 -> AGPL-3.0-or-later at `e479038` (2026-04-11). Last Elastic-2.0 commit: `b6e5f23` (v3.3.29). Code ported from v3.4.x onward is AGPL-derived. |
 | Base dir | ~/.slmrs (Python uses ~/.superlocalmemory) |
 | DB file | ~/.slmrs/memory.db (schema-compatible with Python) |
 
