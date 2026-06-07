@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use anyhow::{bail, Result};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::config::SLMConfig;
 use crate::encoding;
@@ -190,6 +190,8 @@ impl MemoryEngine {
         importance: f64,
         agent_id: &str,
     ) -> Result<StoreResult> {
+        let store_start = std::time::Instant::now();
+
         // Trust gate: block untrusted agents before any work
         self.check_trust_gate(agent_id)?;
 
@@ -208,6 +210,7 @@ impl MemoryEngine {
         self.db.store_memory(&memory)?;
 
         // Step 1: Extract facts - LLM for Mode B/C, single fact for Mode A
+        let t0 = std::time::Instant::now();
         let use_llm = matches!(self.config.mode, Mode::B | Mode::C)
             && self.llm.is_some();
 
@@ -240,81 +243,113 @@ impl MemoryEngine {
             });
         }
 
-        // Step 2: Compute embeddings + Fisher params, then persist
-        let mut fact_ids = Vec::new();
-        let mut has_embedding = false;
+        debug!("store: fact extraction took {:?} ({} facts)", t0.elapsed(), facts.len());
 
+        // Step 2: Batch embed all facts + parallel context generation
+        let t1 = std::time::Instant::now();
+
+        // Set memory_id and profile_id on all facts before parallel work
         for fact in &mut facts {
             fact.memory_id = memory_id.clone();
             fact.profile_id = self.profile_id.clone();
-
-            if self.embedder.is_available() {
-                let texts = vec![fact.content.clone()];
-                if let Ok(mut vecs) = self.embedder.embed(&texts).await {
-                    if !vecs.is_empty() && !vecs[0].is_empty() {
-                        let emb = vecs.remove(0);
-                        let fisher = EmbeddingService::compute_fisher_params(&emb);
-                        fact.embedding = Some(emb);
-                        fact.fisher_mean = Some(fisher.mean);
-                        fact.fisher_variance = Some(fisher.variance);
-                        has_embedding = true;
-                    }
-                }
-            }
-
-            // Strategy A: initialize Langevin position near origin (ACTIVE zone)
             fact.langevin_position = Some(
                 crate::math::langevin::LangevinDynamics::init_langevin_position(8)
                     .iter().map(|&x| x as f32).collect()
             );
-
-            self.db.store_fact(fact)?;
-            fact_ids.push(fact.fact_id.clone());
         }
 
-        // V3.2: Context generation + auto-linking
-        {
-            let mode_str = self.config.mode.as_str();
-            let ctx_gen = encoding::context_generator::ContextGenerator::new(
-                self.llm.as_ref(),
-            );
-            for fact in &facts {
-                // Generate contextual description
-                let ctx_result = ctx_gen.generate(fact, mode_str).await;
-                let fact_ctx = FactContext {
-                    fact_id: fact.fact_id.clone(),
-                    profile_id: self.profile_id.clone(),
-                    contextual_description: ctx_result.description,
-                    keywords: Some(ctx_result.keywords.join(", ")),
-                    generated_by: ctx_result.generated_by,
-                    created_at: now_iso(),
-                };
-                let _ = self.db.store_fact_context(&fact_ctx);
-            }
+        // Run batched embedding and parallel context generation concurrently
+        let embed_available = self.embedder.is_available();
+        let all_texts: Vec<String> = facts.iter().map(|f| f.content.clone()).collect();
+        let mode_str = self.config.mode.as_str().to_string();
+        let ctx_gen = encoding::context_generator::ContextGenerator::new(
+            self.llm.as_ref(),
+        );
 
-            // Auto-link new facts to existing similar facts
-            if has_embedding {
-                let all_facts = self.db.get_facts_by_profile(&self.profile_id, 10000)
-                    .unwrap_or_default();
-                let linker = encoding::auto_linker::AutoLinker::new(&self.db);
-                for fact in &facts {
-                    linker.link_new_fact(fact, &self.profile_id, &all_facts);
+        let (embeddings_result, ctx_results) = tokio::join!(
+            // Batched embedding: single API call for all facts
+            async {
+                if embed_available {
+                    self.embedder.embed(&all_texts).await.ok()
+                } else {
+                    None
+                }
+            },
+            // Parallel context generation: all facts concurrently
+            async {
+                let futs: Vec<_> = facts.iter()
+                    .map(|f| ctx_gen.generate(f, &mode_str))
+                    .collect();
+                futures::future::join_all(futs).await
+            }
+        );
+
+        debug!("store: embed + context gen (parallel) took {:?}", t1.elapsed());
+
+        // Apply embeddings to facts and persist
+        let mut fact_ids = Vec::new();
+        let mut has_embedding = false;
+
+        if let Some(mut vecs) = embeddings_result {
+            for (fact, emb) in facts.iter_mut().zip(vecs.drain(..)) {
+                if !emb.is_empty() {
+                    let fisher = EmbeddingService::compute_fisher_params(&emb);
+                    fact.embedding = Some(emb);
+                    fact.fisher_mean = Some(fisher.mean);
+                    fact.fisher_variance = Some(fisher.variance);
+                    has_embedding = true;
                 }
             }
         }
 
-        // V3.2: Build graph edges for newly stored facts against existing facts
+        for fact in &facts {
+            self.db.store_fact(fact)?;
+            fact_ids.push(fact.fact_id.clone());
+        }
+
+        // Persist context results
+        for (fact, ctx_result) in facts.iter().zip(ctx_results.iter()) {
+            let fact_ctx = FactContext {
+                fact_id: fact.fact_id.clone(),
+                profile_id: self.profile_id.clone(),
+                contextual_description: ctx_result.description.clone(),
+                keywords: Some(ctx_result.keywords.join(", ")),
+                generated_by: ctx_result.generated_by.clone(),
+                created_at: now_iso(),
+            };
+            let _ = self.db.store_fact_context(&fact_ctx);
+        }
+
+        // Auto-link new facts to recent similar facts (30-day window)
+        if has_embedding {
+            let recent_facts = self.db.get_recent_facts_by_profile(
+                &self.profile_id, 30,
+            ).unwrap_or_default();
+            let linker = encoding::auto_linker::AutoLinker::new(&self.db);
+            for fact in &facts {
+                linker.link_new_fact(fact, &self.profile_id, &recent_facts);
+            }
+        }
+
+        // V3.2: Build graph edges for newly stored facts against recent existing facts
+        let t3 = std::time::Instant::now();
         {
-            let all_facts = self.db.get_facts_by_profile(&self.profile_id, 500)
-                .unwrap_or_default();
+            let recent_facts = self.db.get_recent_facts_by_profile(
+                &self.profile_id, 7,
+            ).unwrap_or_default();
             let new_fact_ids: std::collections::HashSet<&str> =
                 facts.iter().map(|f| f.fact_id.as_str()).collect();
+            let existing_facts: Vec<_> = recent_facts.into_iter()
+                .filter(|f| !new_fact_ids.contains(f.fact_id.as_str()))
+                .collect();
             let builder = encoding::graph_builder::GraphBuilder::new(&self.profile_id);
-            let edges = builder.build_edges_for_new(&facts, &all_facts, &new_fact_ids);
+            let edges = builder.build_edges_for_new(&facts, &existing_facts, &new_fact_ids);
             let edge_count = edges.len();
             for edge in &edges {
                 let _ = self.db.store_edge(edge);
             }
+            debug!("store: graph edges took {:?} ({} edges for {} existing facts)",
+                t3.elapsed(), edge_count, existing_facts.len());
             if edge_count > 0 {
                 info!("GraphBuilder created {} edges for {} new facts", edge_count, facts.len());
             }
@@ -358,6 +393,8 @@ impl MemoryEngine {
             "memory_id": memory_id,
             "extraction_mode": extraction_mode,
         }), agent_id);
+
+        debug!("store: total pipeline took {:?}", store_start.elapsed());
 
         Ok(StoreResult {
             fact_ids,

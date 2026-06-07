@@ -86,24 +86,19 @@ impl GraphBuilder {
 
     /// Build edges where at least one endpoint is a newly stored fact.
     ///
-    /// This avoids O(n^2) re-creation of edges between existing facts on every
-    /// store operation. `new_facts` are the just-stored facts, `all_facts`
-    /// includes both new and existing, `new_ids` identifies which are new.
+    /// Only compares new facts against existing facts (and new-vs-new for
+    /// multi-fact extractions), avoiding the O(n^2) all-vs-all scan.
     pub fn build_edges_for_new(
         &self,
-        _new_facts: &[AtomicFact],
-        all_facts: &[AtomicFact],
-        new_ids: &HashSet<&str>,
+        new_facts: &[AtomicFact],
+        existing_facts: &[AtomicFact],
+        _new_ids: &HashSet<&str>,
     ) -> Vec<GraphEdge> {
-        let full_edges = self.build_edges(all_facts);
-        // Keep only edges where at least one endpoint is new
-        full_edges
-            .into_iter()
-            .filter(|e| {
-                new_ids.contains(e.source_id.as_str())
-                    || new_ids.contains(e.target_id.as_str())
-            })
-            .collect()
+        let mut edges = Vec::new();
+        edges.extend(self.build_entity_edges_incremental(new_facts, existing_facts));
+        edges.extend(self.build_temporal_edges_incremental(new_facts, existing_facts));
+        edges.extend(self.build_causal_edges_incremental(new_facts, existing_facts));
+        edges
     }
 
     /// ENTITY edges: shared canonical entities between facts.
@@ -273,6 +268,254 @@ impl GraphBuilder {
                 });
             }
         }
+        edges
+    }
+
+    /// Incremental entity edges: new-vs-existing and new-vs-new only.
+    fn build_entity_edges_incremental(
+        &self,
+        new_facts: &[AtomicFact],
+        existing_facts: &[AtomicFact],
+    ) -> Vec<GraphEdge> {
+        let mut edges = Vec::new();
+        let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+
+        // New-vs-existing
+        for new_f in new_facts {
+            for existing_f in existing_facts {
+                let has_shared = new_f
+                    .canonical_entities
+                    .iter()
+                    .any(|e| existing_f.canonical_entities.contains(e));
+                if has_shared {
+                    let pair = ordered_pair(&new_f.fact_id, &existing_f.fact_id);
+                    if seen_pairs.insert(pair) {
+                        edges.push(GraphEdge {
+                            edge_id: new_id(),
+                            profile_id: self.profile_id.clone(),
+                            source_id: new_f.fact_id.clone(),
+                            target_id: existing_f.fact_id.clone(),
+                            edge_type: EdgeType::Entity,
+                            weight: ENTITY_WEIGHT,
+                            created_at: now_iso(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // New-vs-new (multi-fact extractions)
+        for i in 0..new_facts.len() {
+            for j in (i + 1)..new_facts.len() {
+                let has_shared = new_facts[i]
+                    .canonical_entities
+                    .iter()
+                    .any(|e| new_facts[j].canonical_entities.contains(e));
+                if has_shared {
+                    let pair = ordered_pair(&new_facts[i].fact_id, &new_facts[j].fact_id);
+                    if seen_pairs.insert(pair) {
+                        edges.push(GraphEdge {
+                            edge_id: new_id(),
+                            profile_id: self.profile_id.clone(),
+                            source_id: new_facts[i].fact_id.clone(),
+                            target_id: new_facts[j].fact_id.clone(),
+                            edge_type: EdgeType::Entity,
+                            weight: ENTITY_WEIGHT,
+                            created_at: now_iso(),
+                        });
+                    }
+                }
+            }
+        }
+
+        edges
+    }
+
+    /// Incremental temporal edges: new-vs-existing and new-vs-new only.
+    fn build_temporal_edges_incremental(
+        &self,
+        new_facts: &[AtomicFact],
+        existing_facts: &[AtomicFact],
+    ) -> Vec<GraphEdge> {
+        let mut edges = Vec::new();
+        let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+
+        let pairs_iter = new_facts.iter().flat_map(|nf| {
+            existing_facts.iter().map(move |ef| (nf, ef))
+        }).chain(
+            (0..new_facts.len()).flat_map(|i| {
+                ((i + 1)..new_facts.len()).map(move |j| (&new_facts[i], &new_facts[j]))
+            })
+        );
+
+        for (fact_a, fact_b) in pairs_iter {
+            let date_a = match parse_fact_date(fact_a) {
+                Some(d) => d,
+                None => continue,
+            };
+            let date_b = match parse_fact_date(fact_b) {
+                Some(d) => d,
+                None => continue,
+            };
+
+            let delta_days = (date_a - date_b).num_days().unsigned_abs() as f64;
+            let delta_hours = delta_days * 24.0;
+
+            let has_shared_entity = !fact_a.canonical_entities.is_empty()
+                && fact_a
+                    .canonical_entities
+                    .iter()
+                    .any(|e| fact_b.canonical_entities.contains(e));
+
+            let same_session = !fact_a.session_id.is_empty()
+                && fact_a.session_id == fact_b.session_id;
+
+            if !has_shared_entity {
+                if !same_session && delta_hours > 24.0 {
+                    continue;
+                }
+            } else if delta_hours > TEMPORAL_MAX_HOURS {
+                continue;
+            }
+
+            let pair = ordered_pair(&fact_a.fact_id, &fact_b.fact_id);
+            if !seen_pairs.insert(pair) {
+                continue;
+            }
+
+            let base_weight = (-(delta_days / TEMPORAL_DECAY_DAYS)).exp().max(0.01);
+            let weight = if has_shared_entity {
+                base_weight
+            } else {
+                base_weight * 0.5
+            };
+            let weight = (weight * 10000.0).round() / 10000.0;
+
+            edges.push(GraphEdge {
+                edge_id: new_id(),
+                profile_id: self.profile_id.clone(),
+                source_id: fact_a.fact_id.clone(),
+                target_id: fact_b.fact_id.clone(),
+                edge_type: EdgeType::Temporal,
+                weight,
+                created_at: now_iso(),
+            });
+            edges.push(GraphEdge {
+                edge_id: new_id(),
+                profile_id: self.profile_id.clone(),
+                source_id: fact_b.fact_id.clone(),
+                target_id: fact_a.fact_id.clone(),
+                edge_type: EdgeType::Temporal,
+                weight,
+                created_at: now_iso(),
+            });
+        }
+
+        edges
+    }
+
+    /// Incremental causal edges: only where a new fact has causal markers.
+    fn build_causal_edges_incremental(
+        &self,
+        new_facts: &[AtomicFact],
+        existing_facts: &[AtomicFact],
+    ) -> Vec<GraphEdge> {
+        let mut edges = Vec::new();
+        let all_targets: Vec<&AtomicFact> = existing_facts.iter()
+            .chain(new_facts.iter())
+            .collect();
+
+        for new_f in new_facts {
+            let has_causal = CAUSAL_CUES.iter().any(|p| p.is_match(&new_f.content));
+            if !has_causal {
+                continue;
+            }
+
+            for target in &all_targets {
+                if target.fact_id == new_f.fact_id {
+                    continue;
+                }
+
+                let has_shared_entity = !new_f.canonical_entities.is_empty()
+                    && new_f
+                        .canonical_entities
+                        .iter()
+                        .any(|e| target.canonical_entities.contains(e));
+
+                let same_session = !new_f.session_id.is_empty()
+                    && new_f.session_id == target.session_id;
+
+                let same_day = match (parse_fact_date(new_f), parse_fact_date(target)) {
+                    (Some(di), Some(dj)) => di == dj,
+                    _ => false,
+                };
+
+                if !has_shared_entity && !same_session && !same_day {
+                    continue;
+                }
+
+                let weight = if has_shared_entity {
+                    CAUSAL_WEIGHT
+                } else {
+                    CAUSAL_WEIGHT * 0.6
+                };
+
+                edges.push(GraphEdge {
+                    edge_id: new_id(),
+                    profile_id: self.profile_id.clone(),
+                    source_id: target.fact_id.clone(),
+                    target_id: new_f.fact_id.clone(),
+                    edge_type: EdgeType::Causal,
+                    weight,
+                    created_at: now_iso(),
+                });
+            }
+        }
+
+        // Also check existing facts with causal markers pointing to new facts
+        for existing_f in existing_facts {
+            let has_causal = CAUSAL_CUES.iter().any(|p| p.is_match(&existing_f.content));
+            if !has_causal {
+                continue;
+            }
+
+            for new_f in new_facts {
+                let has_shared_entity = !existing_f.canonical_entities.is_empty()
+                    && existing_f
+                        .canonical_entities
+                        .iter()
+                        .any(|e| new_f.canonical_entities.contains(e));
+
+                let same_session = !existing_f.session_id.is_empty()
+                    && existing_f.session_id == new_f.session_id;
+
+                let same_day = match (parse_fact_date(existing_f), parse_fact_date(new_f)) {
+                    (Some(di), Some(dj)) => di == dj,
+                    _ => false,
+                };
+
+                if !has_shared_entity && !same_session && !same_day {
+                    continue;
+                }
+
+                let weight = if has_shared_entity {
+                    CAUSAL_WEIGHT
+                } else {
+                    CAUSAL_WEIGHT * 0.6
+                };
+
+                edges.push(GraphEdge {
+                    edge_id: new_id(),
+                    profile_id: self.profile_id.clone(),
+                    source_id: new_f.fact_id.clone(),
+                    target_id: existing_f.fact_id.clone(),
+                    edge_type: EdgeType::Causal,
+                    weight,
+                    created_at: now_iso(),
+                });
+            }
+        }
+
         edges
     }
 }

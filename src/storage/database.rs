@@ -201,6 +201,23 @@ impl DatabaseManager {
             .map_err(Into::into)
     }
 
+    /// Get facts created within the last `days` days for a given profile.
+    pub fn get_recent_facts_by_profile(
+        &self,
+        profile_id: &str,
+        days: i64,
+    ) -> Result<Vec<AtomicFact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM atomic_facts WHERE profile_id = ?1
+             AND created_at >= datetime('now', ?2)
+             ORDER BY created_at DESC",
+        )?;
+        let since = format!("-{days} days");
+        let rows = stmt.query_map(params![profile_id, since], Self::row_to_fact)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     pub fn search_fts(&self, query: &str, limit: i64) -> Result<Vec<AtomicFact>> {
         let mut stmt = self.conn.prepare(
             "SELECT f.* FROM atomic_facts_fts AS fts
