@@ -241,6 +241,27 @@ impl DatabaseManager {
         }
     }
 
+    /// Load facts by a list of IDs (v3.3.14 - targeted O(k) loading).
+    pub fn get_facts_by_ids(&self, fact_ids: &[&str], profile_id: &str) -> Result<Vec<AtomicFact>> {
+        if fact_ids.is_empty() {
+            return Ok(vec![]);
+        }
+        let placeholders = fact_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT * FROM atomic_facts WHERE profile_id = ?1 AND fact_id IN ({})",
+            placeholders
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut params_vec: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(profile_id.to_string())];
+        for id in fact_ids {
+            params_vec.push(Box::new(id.to_string()));
+        }
+        let params_refs: Vec<&dyn rusqlite::types::ToSql> = params_vec.iter().map(|p| p.as_ref()).collect();
+        let rows = stmt.query_map(params_refs.as_slice(), Self::row_to_fact)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     pub fn delete_fact(&self, fact_id: &str) -> Result<bool> {
         let changed = self.conn.execute(
             "DELETE FROM atomic_facts WHERE fact_id = ?1",
@@ -292,6 +313,21 @@ impl DatabaseManager {
         self.conn.execute(
             "UPDATE atomic_facts SET access_count = access_count + 1 WHERE fact_id = ?1",
             params![fact_id],
+        )?;
+        Ok(())
+    }
+
+    /// Increment access count and update Fisher variance in one statement.
+    /// Used by the recall path to narrow variance on accessed facts (v3.3.17).
+    pub fn increment_access_and_update_fisher(
+        &self,
+        fact_id: &str,
+        fisher_variance: &[f32],
+    ) -> Result<()> {
+        let var_json = serde_json::to_string(fisher_variance)?;
+        self.conn.execute(
+            "UPDATE atomic_facts SET access_count = access_count + 1, fisher_variance = ?1 WHERE fact_id = ?2",
+            params![var_json, fact_id],
         )?;
         Ok(())
     }

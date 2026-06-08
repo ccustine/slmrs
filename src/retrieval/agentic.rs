@@ -18,7 +18,7 @@
 //!   MAX_ROUNDS = 2       -> _MAX_ROUNDS in Python
 //!   SUFFICIENCY_THRESHOLD = 0.6 -> _SUFFICIENCY_SCORE_THRESHOLD in Python
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use regex::Regex;
 use tracing::{debug, info, warn};
@@ -27,7 +27,6 @@ use crate::config::RetrievalConfig;
 use crate::llm::LlmBackbone;
 use crate::models::AtomicFact;
 use crate::retrieval::engine;
-use crate::retrieval::entity_channel::extract_query_entities;
 
 /// SYNC: must match _MAX_ROUNDS in Python retrieval/agentic.py
 #[allow(dead_code)]
@@ -249,35 +248,91 @@ impl AgenticRetriever {
         }
     }
 
-    /// Heuristic query expansion for Mode A fallback (no LLM).
+    /// Rule-based query decomposition for Mode A (no LLM).
     ///
-    /// Python source: _heuristic_expand() in retrieval/agentic.py
+    /// Python source: _heuristic_expand() in retrieval/agentic.py (v3.3.19 rewrite)
     ///
-    /// Extracts entities from the query and generates simple variants.
-    /// Returns up to 3 expanded queries.
+    /// Generates targeted sub-queries by:
+    ///  1. Extracting proper nouns (real names, not question starters)
+    ///  2. Extracting action/event keywords (non-stopwords minus entities)
+    ///  3. Combining entity + action for focused retrieval
+    ///  4. Entity-only and action-only lookups for broader context
+    ///
+    /// Returns up to 3 deduplicated sub-queries.
     pub fn heuristic_expand(query: &str) -> Vec<String> {
-        let entities = extract_query_entities(query);
-        if entities.is_empty() {
-            return vec![];
+        static STARTERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+            ["What", "Where", "Who", "Which", "How", "When", "Does", "Did",
+             "Can", "Could", "Would", "Should", "Are", "Is", "Was", "Were",
+             "Has", "Have", "The", "Tell", "Do"].into_iter().collect()
+        });
+
+        static STOP: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+            ["when", "did", "does", "do", "what", "where", "who", "which",
+             "how", "is", "was", "were", "are", "has", "have", "had",
+             "the", "a", "an", "to", "for", "of", "in", "on", "at",
+             "and", "or", "but", "with", "from", "about", "that", "this",
+             "it", "they", "she", "he", "her", "his", "their", "its",
+             "been", "being", "would", "could", "should", "will", "can",
+             "may", "might", "not", "no", "so", "if", "by", "up",
+             "go", "going", "went", "get", "got", "ago",
+             "many", "much", "some", "any", "ever"].into_iter().collect()
+        });
+
+        static PROPER_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z][a-z]{2,}\b").unwrap());
+        static ABBREV_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]{2,}\b").unwrap());
+
+        let mut entities: Vec<String> = PROPER_RE.find_iter(query)
+            .map(|m| m.as_str().to_string())
+            .filter(|m| !STARTERS.contains(m.as_str()))
+            .collect();
+        for m in ABBREV_RE.find_iter(query) {
+            entities.push(m.as_str().to_string());
         }
 
-        let mut expanded = Vec::new();
-        for entity in &entities {
-            if expanded.len() >= 3 {
-                break;
-            }
-            // Entity alone
-            expanded.push(entity.clone());
-            if expanded.len() >= 3 {
-                break;
-            }
-            // Original query + entity
-            let combined = format!("{} {}", query, entity);
-            if combined != query {
-                expanded.push(combined);
+        let entity_lower: HashSet<String> = entities.iter().map(|e| e.to_lowercase()).collect();
+        let cleaned = query.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>();
+        let action_words: Vec<&str> = cleaned.split_whitespace()
+            .filter(|w| {
+                let lo = w.to_lowercase();
+                !STOP.contains(lo.as_str()) && !entity_lower.contains(&lo) && lo.len() > 2
+            })
+            .collect();
+
+        let mut sub_queries: Vec<String> = Vec::new();
+
+        // Strategy 1: Entity + action keywords
+        if !entities.is_empty() && !action_words.is_empty() {
+            let action_phrase = action_words.join(" ");
+            for ent in entities.iter().take(2) {
+                sub_queries.push(format!("{} {}", ent, action_phrase));
             }
         }
-        expanded
+
+        // Strategy 2: Action keywords only
+        if !action_words.is_empty() {
+            sub_queries.push(action_words.join(" "));
+        }
+
+        // Strategy 3: Entity-only lookup
+        for ent in entities.iter().take(2) {
+            sub_queries.push(ent.clone());
+        }
+
+        // Deduplicate, filter self-matches, limit to 3
+        let query_lower = query.to_lowercase();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut unique: Vec<String> = Vec::new();
+        for sq in sub_queries {
+            let sq = sq.trim().to_string();
+            let lo = sq.to_lowercase();
+            if !lo.is_empty() && lo != query_lower && seen.insert(lo) {
+                unique.push(sq);
+                if unique.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        unique
     }
 }
 
@@ -387,21 +442,37 @@ mod tests {
         let queries = AgenticRetriever::heuristic_expand("What does Alice Smith do at Google");
         assert!(!queries.is_empty());
         assert!(queries.len() <= 3);
-        // Should contain entity names
-        assert!(queries.iter().any(|q| q.contains("Alice Smith") || q.contains("Google")));
+        // Should generate entity+action sub-queries
+        assert!(queries.iter().any(|q| q.contains("Alice")));
+    }
+
+    #[test]
+    fn test_heuristic_expand_entity_plus_action() {
+        let queries = AgenticRetriever::heuristic_expand("When did Caroline join the LGBTQ support group");
+        assert!(!queries.is_empty());
+        // Should have entity+action combo and entity-only
+        assert!(queries.iter().any(|q| q.contains("Caroline")));
+        assert!(queries.iter().any(|q| q.contains("LGBTQ") || q.contains("support") || q.contains("join")));
     }
 
     #[test]
     fn test_heuristic_expand_no_entities() {
-        // All lowercase - entity extractor may still find patterns
         let queries = AgenticRetriever::heuristic_expand("how do i fix this");
-        // With no title-case entities, should return few or no expansions
+        // With no title-case entities, should return empty or action-only
         assert!(queries.len() <= 3);
     }
 
     #[test]
     fn test_heuristic_expand_caps_at_3() {
-        let queries = AgenticRetriever::heuristic_expand("Alice Bob Charlie Dave Eve");
+        let queries = AgenticRetriever::heuristic_expand("Alice Bob Charlie Dave Eve work together");
         assert!(queries.len() <= 3);
+    }
+
+    #[test]
+    fn test_heuristic_expand_excludes_original_query() {
+        let q = "Alice Smith";
+        let queries = AgenticRetriever::heuristic_expand(q);
+        // Should not return the original query as-is
+        assert!(queries.iter().all(|sq| sq.to_lowercase() != q.to_lowercase()));
     }
 }

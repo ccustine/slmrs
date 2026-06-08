@@ -21,7 +21,7 @@
 //! ProvenanceTracker, TrustScorer signal - these are not yet wired here.
 
 use crate::config::EncodingConfig;
-use crate::models::{AtomicFact, GraphEdge};
+use crate::models::{AtomicFact, FactType, GraphEdge, new_id};
 
 use super::consolidator;
 use super::emotional;
@@ -77,6 +77,31 @@ pub fn encode(
     // Step 2: Fact extraction (Mode A rule-based)
     let extractor = FactExtractor::new(config.clone());
     let mut facts = extractor.extract_facts(&filtered_turns, session_id, session_date);
+
+    // Step 2b: Verbatim content storage (v3.3.11 + v3.3.21 quality filter)
+    // Store raw input as EPISODIC fact alongside extracted facts so BM25/semantic
+    // search can always find the original text. Filter: >= 40 chars, >= 8 words.
+    let combined = filtered_turns.join(" ");
+    let trimmed = combined.trim();
+    let word_count = trimmed.split_whitespace().count();
+    if trimmed.len() >= 40 && word_count >= 8 {
+        let extracted_lower: std::collections::HashSet<String> = facts.iter()
+            .map(|f| f.content.trim().to_lowercase())
+            .collect();
+        if !extracted_lower.contains(&trimmed.to_lowercase()) {
+            facts.push(AtomicFact {
+                fact_id: new_id(),
+                content: trimmed.to_string(),
+                fact_type: FactType::Episodic,
+                entities: vec![],
+                session_id: session_id.to_string(),
+                observation_date: Some(session_date.unwrap_or("").to_string()),
+                confidence: 0.9,
+                importance: 0.5,
+                ..AtomicFact::default()
+            });
+        }
+    }
 
     // Step 3-4: Entity resolution
     let mut resolver = EntityResolver::new(config.entity_similarity_threshold);

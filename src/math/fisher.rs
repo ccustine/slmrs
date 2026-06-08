@@ -175,6 +175,31 @@ fn stable_arccosh_1p(x: f64) -> f64 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// FRQAD: Fisher-Rao Quantization-Aware Distance (v3.3.26)
+// ---------------------------------------------------------------------------
+
+/// Multiplicative variance inflation for mixed-precision embeddings.
+///
+/// sigma_eff = sigma_obs * (32 / bit_width) ^ kappa
+///
+/// When bw=32: scale=1.0 (no change). When bw=4: scale=2.83x (kappa=0.5).
+/// v3.3.26 changed this from additive (sigma^2 + Delta^2/12) to multiplicative
+/// because it better captures precision loss on the statistical manifold.
+pub fn frqad_variance_inflation(
+    base_variance: &[f64],
+    bit_width: u32,
+    kappa: f64,
+) -> Vec<f64> {
+    if bit_width >= 32 {
+        return base_variance.to_vec();
+    }
+    let scale = (32.0 / bit_width as f64).powf(kappa);
+    base_variance.iter()
+        .map(|&v| (v * scale).clamp(VARIANCE_FLOOR, VARIANCE_CEIL))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +250,29 @@ mod tests {
         let val = stable_arccosh_1p(1.0);
         let expected = 2.0_f64.acosh();
         assert!((val - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_frqad_no_inflation_at_32bit() {
+        let var = vec![1.0, 0.5, 0.3];
+        let result = frqad_variance_inflation(&var, 32, 0.5);
+        assert_eq!(result, var);
+    }
+
+    #[test]
+    fn test_frqad_inflates_at_low_bitwidth() {
+        let var = vec![0.5, 0.5];
+        let result = frqad_variance_inflation(&var, 4, 0.5);
+        // scale = (32/4)^0.5 = 8^0.5 = 2.828
+        let expected = 0.5 * (32.0_f64 / 4.0).powf(0.5);
+        assert!((result[0] - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_frqad_clamps_to_range() {
+        let var = vec![1.8]; // high variance
+        let result = frqad_variance_inflation(&var, 4, 1.0);
+        // scale = 8.0, 1.8*8 = 14.4 -> should clamp to VARIANCE_CEIL (2.0)
+        assert!((result[0] - 2.0).abs() < 1e-10);
     }
 }

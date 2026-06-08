@@ -947,6 +947,7 @@ impl SLMConfig {
                 encoding: EncodingConfig::default(),
                 retrieval: RetrievalConfig {
                     use_cross_encoder: true,
+                    agentic_max_rounds: 1, // v3.3.19: 1 round of heuristic decomposition
                     ..RetrievalConfig::default()
                 },
                 math: MathConfig {

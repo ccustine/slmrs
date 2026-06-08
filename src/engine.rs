@@ -19,6 +19,7 @@
 //! ProvenanceTracker, TrustScorer signals, adaptive ranking. These will be
 //! added as the port progresses.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use anyhow::{bail, Result};
@@ -68,6 +69,14 @@ pub struct RecallResult {
 /// Unified memory engine - single orchestrator for all store/recall operations.
 ///
 /// Both CLI and MCP call into this. Matches Python's MemoryEngine (core/engine.py).
+/// Cached graph edges for spreading activation, invalidated when edge count changes.
+struct EdgeCache {
+    graph_edges: Vec<GraphEdge>,
+    assoc_edges: Vec<AssociationEdge>,
+    edge_count: usize,
+    profile_id: String,
+}
+
 pub struct MemoryEngine {
     pub db: DatabaseManager,
     pub config: SLMConfig,
@@ -75,6 +84,7 @@ pub struct MemoryEngine {
     pub embedder: EmbeddingService,
     pub llm: Option<LlmBackbone>,
     event_bus: Option<Arc<EventBus>>,
+    edge_cache: RefCell<Option<EdgeCache>>,
 }
 
 impl MemoryEngine {
@@ -117,7 +127,33 @@ impl MemoryEngine {
             embedder,
             llm,
             event_bus: None,
+            edge_cache: RefCell::new(None),
         })
+    }
+
+    /// Get cached graph edges, reloading only if edge count changed (v3.3.9).
+    fn cached_edges(&self) -> (Vec<GraphEdge>, Vec<AssociationEdge>) {
+        let current_count = self.db.get_edge_count(&self.profile_id).unwrap_or(0) as usize;
+        let mut cache = self.edge_cache.borrow_mut();
+        if let Some(ref c) = *cache {
+            if c.profile_id == self.profile_id && c.edge_count == current_count {
+                return (c.graph_edges.clone(), c.assoc_edges.clone());
+            }
+        }
+        let graph_edges = self.db.get_edges_by_profile(&self.profile_id).unwrap_or_default();
+        let assoc_edges = self.db.get_all_association_edges(&self.profile_id).unwrap_or_default();
+        *cache = Some(EdgeCache {
+            graph_edges: graph_edges.clone(),
+            assoc_edges: assoc_edges.clone(),
+            edge_count: current_count,
+            profile_id: self.profile_id.clone(),
+        });
+        (graph_edges, assoc_edges)
+    }
+
+    /// Invalidate the edge cache (call after storing new edges).
+    fn invalidate_edge_cache(&self) {
+        *self.edge_cache.borrow_mut() = None;
     }
 
     /// Attach an event bus for emitting memory lifecycle events.
@@ -352,6 +388,7 @@ impl MemoryEngine {
                 t3.elapsed(), edge_count, existing_facts.len());
             if edge_count > 0 {
                 info!("GraphBuilder created {} edges for {} new facts", edge_count, facts.len());
+                self.invalidate_edge_cache();
             }
         }
 
@@ -469,8 +506,25 @@ impl MemoryEngine {
                 limit,
             ).await;
 
-            // Increment access counts
+            // Increment access counts + Fisher Bayesian variance update (v3.3.17)
+            let q_fisher_var = query_embedding.as_ref().map(|qe| {
+                EmbeddingService::compute_fisher_params(qe).variance
+            });
             for (fact, _) in &agentic_results {
+                if let Some(ref q_var) = q_fisher_var {
+                    if let Some(ref f_var) = fact.fisher_variance {
+                        if f_var.len() == q_var.len() && fact.access_count >= 3 {
+                            let new_var: Vec<f32> = f_var.iter().zip(q_var.iter()).map(|(&fv, &qv)| {
+                                let fv = (fv as f64).max(0.05);
+                                let qv = (qv as f64).max(0.05);
+                                let nv = 1.0 / (1.0 / fv + 1.0 / qv);
+                                nv.clamp(0.05, 2.0) as f32
+                            }).collect();
+                            let _ = self.db.increment_access_and_update_fisher(&fact.fact_id, &new_var);
+                            continue;
+                        }
+                    }
+                }
                 let _ = self.db.increment_access_count(&fact.fact_id);
             }
 
@@ -524,14 +578,11 @@ impl MemoryEngine {
                 rounds,
             })
         } else {
-            // Load edges for 5th channel (spreading activation)
-            let graph_edges = self.db.get_edges_by_profile(&self.profile_id)
-                .unwrap_or_default();
-            let assoc_edges = self.db.get_all_association_edges(&self.profile_id)
-                .unwrap_or_default();
+            // Load edges for 5th channel (cached across recalls, v3.3.9)
+            let (graph_edges, assoc_edges) = self.cached_edges();
 
             // Standard 5-channel retrieval
-            let response = retrieval::engine::recall(
+            let mut response = retrieval::engine::recall(
                 query,
                 &facts,
                 &self.config.retrieval,
@@ -544,8 +595,59 @@ impl MemoryEngine {
                 Some(&assoc_edges),
             );
 
-            // Increment access counts + record implicit feedback
+            // v3.3.19: Heuristic query decomposition for Mode A (no LLM needed).
+            // Generates entity+action sub-queries and merges higher-scoring results.
+            if self.config.retrieval.agentic_max_rounds > 0 && self.llm.is_none() {
+                let sub_queries = AgenticRetriever::heuristic_expand(query);
+                if !sub_queries.is_empty() {
+                    let mut pool: HashMap<String, RetrievalResult> = response.results
+                        .drain(..)
+                        .map(|r| (r.fact.fact_id.clone(), r))
+                        .collect();
+
+                    for sq in &sub_queries {
+                        let sub_resp = retrieval::engine::recall(
+                            sq, &facts, &self.config.retrieval, &base_weights,
+                            query_embedding.as_deref(),
+                            self.config.math.fisher_temperature,
+                            &self.config.math.fisher_mode,
+                            None, Some(&graph_edges), Some(&assoc_edges),
+                        );
+                        for r in sub_resp.results {
+                            let fid = r.fact.fact_id.clone();
+                            if pool.get(&fid).map_or(true, |existing| r.score > existing.score) {
+                                pool.insert(fid, r);
+                            }
+                        }
+                    }
+
+                    let mut merged: Vec<RetrievalResult> = pool.into_values().collect();
+                    merged.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+                    merged.truncate(limit);
+                    response.results = merged;
+                    response.query_type = "heuristic_agentic".into();
+                }
+            }
+
+            // Increment access counts + Fisher Bayesian variance update (v3.3.17)
+            let q_fisher_var = query_embedding.as_ref().map(|qe| {
+                EmbeddingService::compute_fisher_params(qe).variance
+            });
             for r in &response.results {
+                if let Some(ref q_var) = q_fisher_var {
+                    if let Some(ref f_var) = r.fact.fisher_variance {
+                        if f_var.len() == q_var.len() && r.fact.access_count >= 3 {
+                            let new_var: Vec<f32> = f_var.iter().zip(q_var.iter()).map(|(&fv, &qv)| {
+                                let fv = (fv as f64).max(0.05);
+                                let qv = (qv as f64).max(0.05);
+                                let nv = 1.0 / (1.0 / fv + 1.0 / qv);
+                                nv.clamp(0.05, 2.0) as f32
+                            }).collect();
+                            let _ = self.db.increment_access_and_update_fisher(&r.fact.fact_id, &new_var);
+                            continue;
+                        }
+                    }
+                }
                 let _ = self.db.increment_access_count(&r.fact.fact_id);
             }
             self.record_implicit_feedback(query, &response.results);

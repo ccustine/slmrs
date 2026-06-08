@@ -116,12 +116,26 @@ static ENTITY_STOP_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
 /// Split text into sentences using punctuation boundaries.
 pub fn split_sentences(text: &str) -> Vec<String> {
     static SENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?<=[.!?])\s+").unwrap()
+        Regex::new(r"[.!?]\s+").unwrap()
     });
-    SENT_RE.split(text.trim())
-        .map(|s| s.trim().to_string())
-        .filter(|s| s.len() >= 8)
-        .collect()
+    let trimmed = text.trim();
+    let mut sentences = Vec::new();
+    let mut last = 0;
+    for m in SENT_RE.find_iter(trimmed) {
+        let end = m.start() + 1; // include the punctuation mark
+        let s = trimmed[last..end].trim();
+        if s.len() >= 8 {
+            sentences.push(s.to_string());
+        }
+        last = m.end();
+    }
+    if last < trimmed.len() {
+        let s = trimmed[last..].trim();
+        if s.len() >= 8 {
+            sentences.push(s.to_string());
+        }
+    }
+    sentences
 }
 
 /// Extract candidate entity names from text using regex heuristics.

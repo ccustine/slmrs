@@ -56,10 +56,10 @@ impl Default for SpreadingActivationConfig {
             alpha: 1.0,           // SYNC: alpha in SpreadingActivationConfig
             delta: 0.5,           // SYNC: delta in SpreadingActivationConfig
             spreading_factor: 0.8, // SYNC: spreading_factor (S) in SpreadingActivationConfig
-            theta: 0.5,           // SYNC: theta in SpreadingActivationConfig
-            top_m: 7,             // SYNC: top_m (M) in SpreadingActivationConfig
+            theta: 0.2,           // SYNC: theta - v3.3.21 recalibrated for 768d (was 0.5)
+            top_m: 20,            // SYNC: top_m - v3.3.21 recalibrated (was 7)
             max_iterations: 3,    // SYNC: max_iterations (T) in SpreadingActivationConfig
-            tau_gate: 0.12,       // SYNC: tau_gate (FOK) in SpreadingActivationConfig
+            tau_gate: 0.05,       // SYNC: tau_gate - v3.3.21 recalibrated (was 0.12)
             enabled: true,
         }
     }
@@ -251,7 +251,7 @@ impl SpreadingActivationChannel {
     ///
     /// Python source: SpreadingActivation._fok_check()
     ///
-    /// If max activation < tau_gate (0.12), reject results as noise.
+    /// If max activation < tau_gate (0.05), reject results as noise.
     fn fok_check(&self, activations: &HashMap<String, f64>) -> bool {
         if activations.is_empty() {
             return false;
