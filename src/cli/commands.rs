@@ -387,7 +387,10 @@ fn cmd_mode_set(ctx: &CmdCtx, mode_str: &str) -> Result<()> {
             llm_model: ctx.config().llm.model.clone(),
             llm_api_key: ctx.config().llm.api_key.clone(),
             llm_api_base: ctx.config().llm.api_base.clone(),
-            ..Default::default()
+            embedding_provider: ctx.config().embedding.provider.clone(),
+            embedding_endpoint: ctx.config().embedding.api_endpoint.clone(),
+            embedding_key: ctx.config().embedding.api_key.clone(),
+            embedding_deployment: ctx.config().embedding.deployment_name.clone(),
         },
     );
     updated.save(None)?;

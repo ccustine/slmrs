@@ -102,7 +102,8 @@ impl MemoryEngine {
         if embedder.is_available() {
             info!(
                 "Embedding service available (provider: {})",
-                if config.embedding.is_cloud() { "cloud" }
+                if config.embedding.is_gemini() { "gemini" }
+                else if config.embedding.is_cloud() { "cloud" }
                 else if config.embedding.is_ollama() { "ollama" }
                 else { "local" }
             );
@@ -484,7 +485,14 @@ impl MemoryEngine {
                 Ok(mut vecs) if !vecs.is_empty() && !vecs[0].is_empty() => {
                     Some(vecs.remove(0))
                 }
-                _ => None,
+                Ok(_) => {
+                    warn!("Embedding returned empty result for query");
+                    None
+                }
+                Err(e) => {
+                    warn!("Embedding failed: {}", e);
+                    None
+                }
             }
         } else {
             None

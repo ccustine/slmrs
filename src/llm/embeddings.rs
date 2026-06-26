@@ -16,6 +16,7 @@
 //! Rust will use in-process ONNX via the ort crate (validated in spikes/onnx_inference.rs).
 
 use std::collections::HashMap;
+use std::env;
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result};
@@ -99,10 +100,55 @@ impl EmbeddingService {
         }
     }
 
+    /// Resolve cloud embedding credentials, falling back to env vars.
+    /// Matches the pattern used by LlmBackbone::resolve_credentials().
+    fn resolve_cloud_credentials(&self) -> (String, String) {
+        // Explicit config takes priority
+        if !self.config.api_endpoint.is_empty() && !self.config.api_key.is_empty() {
+            return (self.config.api_endpoint.clone(), self.config.api_key.clone());
+        }
+
+        // Azure deployment
+        if !self.config.deployment_name.is_empty() {
+            let endpoint = if !self.config.api_endpoint.is_empty() {
+                self.config.api_endpoint.clone()
+            } else {
+                env::var("AZURE_OPENAI_ENDPOINT").unwrap_or_default()
+            };
+            let key = if !self.config.api_key.is_empty() {
+                self.config.api_key.clone()
+            } else {
+                env::var("AZURE_OPENAI_API_KEY").unwrap_or_default()
+            };
+            return (endpoint, key);
+        }
+
+        // Fall back to OpenAI
+        let endpoint = env::var("OPENAI_API_BASE")
+            .or_else(|_| env::var("OPENAI_BASE_URL"))
+            .unwrap_or_else(|_| "https://api.openai.com/v1".into());
+        let key = env::var("OPENAI_API_KEY").unwrap_or_default();
+        (endpoint, key)
+    }
+
+    /// Resolve Gemini API key from config or env var.
+    fn resolve_gemini_key(&self) -> String {
+        if !self.config.api_key.is_empty() {
+            self.config.api_key.clone()
+        } else {
+            env::var("GEMINI_API_KEY")
+                .or_else(|_| env::var("GOOGLE_API_KEY"))
+                .unwrap_or_default()
+        }
+    }
+
     /// Whether this service can produce embeddings.
     pub fn is_available(&self) -> bool {
-        if self.config.is_cloud() {
-            !self.config.api_endpoint.is_empty() && !self.config.api_key.is_empty()
+        if self.config.is_gemini() {
+            !self.resolve_gemini_key().is_empty()
+        } else if self.config.is_cloud() {
+            let (endpoint, key) = self.resolve_cloud_credentials();
+            !endpoint.is_empty() && !key.is_empty()
         } else if self.config.is_ollama() {
             !self.config.ollama_base_url.is_empty()
         } else {
@@ -156,7 +202,9 @@ impl EmbeddingService {
         }
 
         // Compute embeddings for cache misses
-        let computed = if self.config.is_cloud() {
+        let computed = if self.config.is_gemini() {
+            self.gemini_embed(&miss_texts).await?
+        } else if self.config.is_cloud() {
             self.cloud_embed(&miss_texts).await?
         } else if self.config.is_ollama() {
             self.ollama_embed(&miss_texts).await?
@@ -371,11 +419,13 @@ impl EmbeddingService {
     /// Endpoint: {api_endpoint}/openai/deployments/{deployment}/embeddings?api-version={version}
     /// Falls back to OpenAI-compatible format if no deployment_name is set.
     async fn cloud_embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let (endpoint, api_key) = self.resolve_cloud_credentials();
+
         let url = if !self.config.deployment_name.is_empty() {
             // Azure OpenAI format
             format!(
                 "{}/openai/deployments/{}/embeddings?api-version={}",
-                self.config.api_endpoint.trim_end_matches('/'),
+                endpoint.trim_end_matches('/'),
                 self.config.deployment_name,
                 self.config.api_version,
             )
@@ -383,7 +433,7 @@ impl EmbeddingService {
             // OpenAI-compatible format
             format!(
                 "{}/embeddings",
-                self.config.api_endpoint.trim_end_matches('/'),
+                endpoint.trim_end_matches('/'),
             )
         };
 
@@ -411,9 +461,9 @@ impl EmbeddingService {
 
             // Azure uses api-key header; OpenAI uses Bearer token
             if !self.config.deployment_name.is_empty() {
-                req = req.header("api-key", &self.config.api_key);
+                req = req.header("api-key", &api_key);
             } else {
-                req = req.header("Authorization", format!("Bearer {}", self.config.api_key));
+                req = req.header("Authorization", format!("Bearer {}", api_key));
             }
 
             match req.send().await {
@@ -515,6 +565,113 @@ impl EmbeddingService {
 
         Ok(embeddings)
     }
+
+    /// Gemini embedding via batchEmbedContents endpoint.
+    ///
+    /// Uses the Gemini API format with x-goog-api-key header.
+    /// Supports gemini-embedding-001 (text, 3072d) and gemini-embedding-2 (multimodal, 3072d).
+    async fn gemini_embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let api_key = self.resolve_gemini_key();
+        if api_key.is_empty() {
+            anyhow::bail!("Gemini API key not configured (set GEMINI_API_KEY or GOOGLE_API_KEY)");
+        }
+
+        let model = if self.config.model_name.is_empty() || self.config.model_name == "text-embedding-3-large" {
+            "gemini-embedding-001"
+        } else {
+            &self.config.model_name
+        };
+
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:batchEmbedContents",
+            model,
+        );
+
+        let requests: Vec<serde_json::Value> = texts
+            .iter()
+            .map(|text| {
+                let mut req = serde_json::json!({
+                    "model": format!("models/{}", model),
+                    "content": {
+                        "parts": [{"text": text}]
+                    }
+                });
+                if self.config.dimension > 0 && self.config.dimension != 3072 {
+                    req["output_dimensionality"] = serde_json::json!(self.config.dimension);
+                }
+                req
+            })
+            .collect();
+
+        let body = serde_json::json!({ "requests": requests });
+
+        let mut last_err = None;
+        for attempt in 0..MAX_RETRIES {
+            if attempt > 0 {
+                let delay = 1u64 << attempt;
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                debug!("Gemini embedding retry attempt {}/{}", attempt + 1, MAX_RETRIES);
+            }
+
+            match self.client
+                .post(&url)
+                .header("x-goog-api-key", &api_key)
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    if resp.status().is_success() {
+                        let parsed: GeminiEmbeddingResponse = resp
+                            .json()
+                            .await
+                            .context("failed to parse Gemini embedding response")?;
+
+                        let embeddings: Vec<Vec<f32>> = parsed
+                            .embeddings
+                            .into_iter()
+                            .map(|item| l2_normalize(&item.values))
+                            .collect();
+
+                        if embeddings.len() != texts.len() {
+                            anyhow::bail!(
+                                "Gemini returned {} embeddings for {} texts",
+                                embeddings.len(),
+                                texts.len()
+                            );
+                        }
+
+                        return Ok(embeddings);
+                    }
+                    let status = resp.status();
+                    let body_text = resp.text().await.unwrap_or_default();
+                    last_err = Some(anyhow::anyhow!(
+                        "Gemini embedding API error {} {}: {}",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or(""),
+                        body_text,
+                    ));
+                }
+                Err(e) => {
+                    last_err = Some(anyhow::anyhow!("Gemini embedding request failed: {}", e));
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Gemini embedding failed after retries")))
+    }
+}
+
+/// Gemini batch embedding response format.
+#[derive(Debug, Deserialize)]
+struct GeminiEmbeddingResponse {
+    embeddings: Vec<GeminiEmbeddingItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GeminiEmbeddingItem {
+    values: Vec<f32>,
 }
 
 /// L2 normalize a vector. Returns zero vector if norm is near-zero.

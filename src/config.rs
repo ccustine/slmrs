@@ -116,6 +116,10 @@ impl EmbeddingConfig {
     pub fn is_ollama(&self) -> bool {
         self.provider == "ollama"
     }
+
+    pub fn is_gemini(&self) -> bool {
+        self.provider == "gemini"
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,6 +1023,11 @@ impl SLMConfig {
                 embedding: EmbeddingConfig {
                     model_name: "text-embedding-3-large".into(),
                     dimension: 3072,
+                    provider: if opts.embedding_provider.is_empty() {
+                        "cloud".into()
+                    } else {
+                        opts.embedding_provider
+                    },
                     api_endpoint: opts.embedding_endpoint,
                     api_key: opts.embedding_key,
                     deployment_name: opts.embedding_deployment,
