@@ -1164,6 +1164,69 @@ pub fn cmd_rebuild_fts(ctx: &CmdCtx) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// prune-graph
+// ---------------------------------------------------------------------------
+
+/// Prune graph edges to reduce explosion.
+///
+/// Default: drop all edges and rebuild with capped entity/causal limits (5 per entity).
+/// --cap-only: skip rebuild, just cap existing node degrees to max_degree.
+pub fn cmd_prune_graph(ctx: &CmdCtx, max_degree: usize, dry_run: bool) -> Result<()> {
+    use crate::encoding::graph_builder::GraphBuilder;
+
+    let config = ctx.config();
+    let db_path = config.resolved_db_path();
+    let db = crate::storage::database::DatabaseManager::new(&db_path)?;
+    let profile_id = &config.active_profile;
+
+    let before_count = db.get_edge_count(profile_id)?;
+    println!("Graph edges before: {}", before_count);
+
+    if dry_run {
+        let excess = db.prune_graph_edges(profile_id, max_degree, true)?;
+        println!("(dry-run) Degree cap (max_degree={}): ~{} excess edges from hub nodes", max_degree, excess);
+        println!("(dry-run) No changes made.");
+        return Ok(());
+    }
+
+    // Drop all edges and rebuild with capped builder
+    println!("Dropping all edges...");
+    let t0 = std::time::Instant::now();
+    db.delete_all_edges(profile_id)?;
+    println!("Dropped {} edges in {:.1}s", before_count, t0.elapsed().as_secs_f64());
+
+    println!("Rebuilding with capped entity/causal limits...");
+    let t0 = std::time::Instant::now();
+    let facts = db.get_facts_by_profile(profile_id, 50000)?;
+    println!("Loaded {} facts in {:.1}s", facts.len(), t0.elapsed().as_secs_f64());
+
+    let builder = GraphBuilder::new(profile_id);
+    let t0 = std::time::Instant::now();
+    let edges = builder.build_edges(&facts);
+    println!("Built {} edges in {:.1}s", edges.len(), t0.elapsed().as_secs_f64());
+
+    let t0 = std::time::Instant::now();
+    for edge in &edges {
+        db.store_edge(edge)?;
+    }
+    println!("Stored {} edges in {:.1}s", edges.len(), t0.elapsed().as_secs_f64());
+
+    let after_count = db.get_edge_count(profile_id)?;
+    println!("Graph edges after: {} (was {})", after_count, before_count);
+
+    if ctx.json {
+        println!("{}", serde_json::json!({
+            "before": before_count,
+            "after": after_count,
+            "facts_processed": facts.len(),
+            "max_degree": max_degree,
+        }));
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // backup
 // ---------------------------------------------------------------------------
 

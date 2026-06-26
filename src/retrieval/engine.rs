@@ -1,4 +1,4 @@
-//! Retrieval orchestrator - 4-channel search pipeline.
+//! Retrieval orchestrator - 6-channel search pipeline.
 //!
 //! Python source: retrieval/engine.py
 //!
@@ -6,7 +6,7 @@
 //!
 //! Pipeline (matching Python):
 //!   1. Query strategy classification (factual/temporal/opinion/multi_hop/aggregation)
-//!   2. Run 4 channels: semantic, BM25, entity_graph, temporal
+//!   2. Run 6 channels: semantic, BM25, entity_graph, temporal, spreading_activation, hopfield
 //!   3. Weighted RRF fusion (Reciprocal Rank Fusion)
 //!   4. Bridge discovery for multi-hop queries
 //!   5. Return RecallResponse with ranked results
@@ -18,10 +18,12 @@ use std::collections::HashMap;
 
 use crate::config::RetrievalConfig;
 use crate::models::{AtomicFact, Mode, RecallResponse, RetrievalResult};
+use crate::math::hopfield::HopfieldConfig;
 use crate::retrieval::bm25_channel::Bm25Channel;
 use crate::retrieval::bridge_discovery::BridgeDiscovery;
 use crate::retrieval::entity_channel::EntityGraphChannel;
 use crate::retrieval::fusion::{weighted_rrf, FusionResult};
+use crate::retrieval::hopfield_channel::HopfieldChannel;
 use crate::retrieval::reranker::Reranker;
 use crate::retrieval::semantic_channel::SemanticChannel;
 use crate::retrieval::spreading_activation::{
@@ -29,7 +31,6 @@ use crate::retrieval::spreading_activation::{
 };
 use crate::retrieval::strategy::{QueryStrategy, QueryStrategyClassifier};
 use crate::retrieval::temporal_channel::TemporalChannel;
-use crate::models::{AssociationEdge, GraphEdge};
 
 // ---------------------------------------------------------------------------
 // RetrievalEngine
@@ -53,7 +54,7 @@ pub fn recall_facts(
     fisher_temperature: f64,
     fisher_mode: &str,
 ) -> Vec<(AtomicFact, f64)> {
-    let response = recall(query, facts, config, base_weights, query_embedding, fisher_temperature, fisher_mode, None, None, None);
+    let response = recall(query, facts, config, base_weights, query_embedding, fisher_temperature, fisher_mode, None, None);
     response.results.into_iter().map(|r| (r.fact, r.score)).collect()
 }
 
@@ -66,8 +67,7 @@ pub fn recall(
     fisher_temperature: f64,
     fisher_mode: &str,
     reranker: Option<&dyn Reranker>,
-    graph_edges: Option<&[GraphEdge]>,
-    assoc_edges: Option<&[AssociationEdge]>,
+    unified_graph: Option<&UnifiedGraph>,
 ) -> RecallResponse {
     let t0 = std::time::Instant::now();
 
@@ -129,25 +129,39 @@ pub fn recall(
     }
 
     // V3.2: Spreading activation channel (5th channel)
+    // V3.3.9: Uses pre-built UnifiedGraph (adjacency cache) instead of rebuilding per recall.
     if !disabled.contains("spreading_activation") {
-        if let (Some(ge), Some(ae)) = (graph_edges, assoc_edges) {
-            if !ge.is_empty() || !ae.is_empty() {
-                // Use semantic results as seed nodes
+        if let Some(graph) = unified_graph {
+            if !graph.is_empty() {
                 let seeds: Vec<(String, f64)> = ch_results
                     .get("semantic")
                     .cloned()
                     .unwrap_or_default();
 
                 if !seeds.is_empty() {
-                    let graph = UnifiedGraph::build(ge, ae);
                     let sa_channel = SpreadingActivationChannel::new(
                         SpreadingActivationConfig::default(),
                     );
-                    let r = sa_channel.search(&seeds, &graph, config.bm25_top_k);
+                    let r = sa_channel.search(&seeds, graph, config.bm25_top_k);
                     if !r.is_empty() {
                         ch_results.insert("spreading_activation".into(), r);
                     }
                 }
+            }
+        }
+    }
+
+    // V3.3: Hopfield channel (6th channel)
+    if !disabled.contains("hopfield") {
+        if let Some(q_emb) = query_embedding {
+            let emb_dim = q_emb.len();
+            let hopfield = HopfieldChannel::new(HopfieldConfig {
+                dimension: emb_dim,
+                ..Default::default()
+            });
+            let r = hopfield.search(q_emb, facts, config.semantic_top_k);
+            if !r.is_empty() {
+                ch_results.insert("hopfield".into(), r);
             }
         }
     }
@@ -334,7 +348,7 @@ mod tests {
     fn test_recall_empty_facts() {
         let config = RetrievalConfig::default();
         let weights = ChannelWeights::default().as_map();
-        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified", None, None, None);
+        let response = recall("test query", &[], &config, &weights, None, 15.0, "simplified", None, None);
         assert!(response.results.is_empty());
         assert_eq!(response.total_candidates, 0);
     }
@@ -348,7 +362,7 @@ mod tests {
             make_fact("f2", "Bob prefers vanilla ice cream for dessert every day"),
             make_fact("f3", "Alice and Bob went to the park together last weekend"),
         ];
-        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified", None, None, None);
+        let response = recall("Alice chocolate", &facts, &config, &weights, None, 15.0, "simplified", None, None);
         assert!(!response.results.is_empty());
     }
 }

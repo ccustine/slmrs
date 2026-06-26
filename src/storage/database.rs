@@ -448,6 +448,83 @@ impl DatabaseManager {
         Ok(count)
     }
 
+    /// Prune graph edges: find hub nodes (degree > max_degree) and delete
+    /// their lowest-weight edges, keeping only the top max_degree per node.
+    ///
+    /// Two-phase approach for efficiency on large graphs:
+    /// 1. Find hub nodes (GROUP BY source_id HAVING COUNT > max_degree)
+    /// 2. Per hub, keep top-N by weight, delete the rest
+    ///
+    /// Returns the number of edges deleted.
+    pub fn prune_graph_edges(&self, profile_id: &str, max_degree: usize, dry_run: bool) -> Result<i64> {
+        // Find hub nodes
+        let mut stmt = self.conn.prepare(
+            "SELECT source_id, COUNT(*) as cnt FROM graph_edges
+             WHERE profile_id = ?1
+             GROUP BY source_id
+             HAVING cnt > ?2"
+        )?;
+        let hubs: Vec<(String, i64)> = stmt.query_map(
+            params![profile_id, max_degree as i64],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )?.collect::<rusqlite::Result<Vec<_>>>()?;
+
+        if dry_run {
+            let excess: i64 = hubs.iter().map(|(_, cnt)| cnt - max_degree as i64).sum();
+            return Ok(excess);
+        }
+
+        let mut total_deleted = 0i64;
+        for (source_id, _count) in &hubs {
+            let deleted = self.conn.execute(
+                "DELETE FROM graph_edges WHERE edge_id IN (
+                    SELECT edge_id FROM graph_edges
+                    WHERE profile_id = ?1 AND source_id = ?2
+                    ORDER BY weight ASC
+                    LIMIT (
+                        SELECT COUNT(*) - ?3 FROM graph_edges
+                        WHERE profile_id = ?1 AND source_id = ?2
+                    )
+                )",
+                params![profile_id, source_id, max_degree as i64],
+            )?;
+            total_deleted += deleted as i64;
+        }
+
+        Ok(total_deleted)
+    }
+
+    /// Delete all graph edges for a profile.
+    pub fn delete_all_edges(&self, profile_id: &str) -> Result<i64> {
+        let deleted = self.conn.execute(
+            "DELETE FROM graph_edges WHERE profile_id = ?1",
+            params![profile_id],
+        )?;
+        Ok(deleted as i64)
+    }
+
+    /// Remove self-loop edges (source_id == target_id).
+    pub fn remove_self_loop_edges(&self, profile_id: &str) -> Result<i64> {
+        let deleted = self.conn.execute(
+            "DELETE FROM graph_edges WHERE profile_id = ?1 AND source_id = target_id",
+            params![profile_id],
+        )?;
+        Ok(deleted as i64)
+    }
+
+    /// Remove duplicate edges (same source_id, target_id, edge_type - keep newest).
+    pub fn remove_duplicate_edges(&self, profile_id: &str) -> Result<i64> {
+        let deleted = self.conn.execute(
+            "DELETE FROM graph_edges WHERE rowid NOT IN (
+                SELECT MAX(rowid) FROM graph_edges
+                WHERE profile_id = ?1
+                GROUP BY source_id, target_id, edge_type
+            ) AND profile_id = ?1",
+            params![profile_id],
+        )?;
+        Ok(deleted as i64)
+    }
+
     // ------------------------------------------------------------------
     // Trust Scores
     // ------------------------------------------------------------------

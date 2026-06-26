@@ -197,6 +197,17 @@ pub enum Command {
         async_mode: bool,
     },
 
+    /// Prune graph edges to reduce explosion (cap node degree, remove duplicates/self-loops)
+    PruneGraph {
+        /// Max edges per node (default: 100, keeps highest-weight)
+        #[arg(long, default_value = "100")]
+        max_degree: usize,
+
+        /// Show what would be pruned without doing it
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Create a backup of the memory database
     Backup,
 

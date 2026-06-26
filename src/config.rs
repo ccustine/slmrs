@@ -186,6 +186,9 @@ pub struct ChannelWeights {
     /// SYNC: Phase 3 5th channel (Python BC-08: default 1.0)
     #[serde(default = "default_spreading_activation_weight")]
     pub spreading_activation: f64,
+    /// SYNC: v3.3 6th channel (Python HopfieldConfig: default 1.0)
+    #[serde(default = "default_hopfield_weight")]
+    pub hopfield: f64,
 }
 
 fn default_semantic_weight() -> f64 {
@@ -203,6 +206,9 @@ fn default_temporal_weight() -> f64 {
 fn default_spreading_activation_weight() -> f64 {
     1.0
 }
+fn default_hopfield_weight() -> f64 {
+    1.0
+}
 
 impl Default for ChannelWeights {
     fn default() -> Self {
@@ -212,6 +218,7 @@ impl Default for ChannelWeights {
             entity_graph: default_entity_graph_weight(),
             temporal: default_temporal_weight(),
             spreading_activation: default_spreading_activation_weight(),
+            hopfield: default_hopfield_weight(),
         }
     }
 }
@@ -224,6 +231,7 @@ impl ChannelWeights {
         m.insert("entity_graph".into(), self.entity_graph);
         m.insert("temporal".into(), self.temporal);
         m.insert("spreading_activation".into(), self.spreading_activation);
+        m.insert("hopfield".into(), self.hopfield);
         m
     }
 }
@@ -1036,7 +1044,8 @@ impl SLMConfig {
                     bm25: 1.2,
                     entity_graph: 1.3,
                     temporal: 1.0,
-                    spreading_activation: 1.2, // Phase 3: SA boost in Mode C
+                    spreading_activation: 1.2,
+                    hopfield: 1.0,
                 },
                 encoding: EncodingConfig::default(),
                 retrieval: RetrievalConfig {

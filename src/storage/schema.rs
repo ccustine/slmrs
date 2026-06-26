@@ -13,7 +13,8 @@ use rusqlite::Connection;
 /// SYNC: schema must be compatible with Python storage/schema.py tables
 /// Version 1: Initial v3.1.x schema
 /// Version 2: v3.2 associative memory extension (8 new tables)
-pub const SCHEMA_VERSION: i32 = 2;
+/// Version 3: v3.3 schema migration (6 new tables)
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// Create every table, index, trigger, and FTS5 virtual table.
 ///
@@ -481,19 +482,18 @@ pub fn create_all_tables(conn: &Connection) -> anyhow::Result<()> {
     // --- V3.2 schema extension (additive only) ---
     super::schema_v32::create_v32_tables(conn)?;
 
+    // --- V3.3 schema extension (additive only) ---
+    super::schema_v33::create_v33_tables(conn)?;
+
     // --- Learning subsystem tables ---
     super::schema_learning::create_learning_tables(conn)?;
 
     // Seed schema version on first run
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM schema_version",
-        [],
-        |row| row.get(0),
-    )?;
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))?;
     if count == 0 {
         conn.execute(
             "INSERT INTO schema_version (version, description) VALUES (?1, ?2)",
-            rusqlite::params![SCHEMA_VERSION, "Initial schema with v3.2 extensions"],
+            rusqlite::params![SCHEMA_VERSION, "Initial schema with v3.3 extensions"],
         )?;
     }
 

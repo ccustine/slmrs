@@ -176,6 +176,8 @@ fn main() {
 
         Command::Observe { ref content, async_mode } => commands::cmd_observe(&ctx, content.as_deref(), async_mode),
 
+        Command::PruneGraph { max_degree, dry_run } => commands::cmd_prune_graph(&ctx, max_degree, dry_run),
+
         Command::Backup => commands::cmd_backup(&ctx),
 
         Command::SessionContext { ref query } => commands::cmd_session_context(&ctx, query.as_deref()),

@@ -36,6 +36,19 @@ const TEMPORAL_DECAY_DAYS: f64 = 30.0;
 /// Entity edge weight (always 1.0).
 const ENTITY_WEIGHT: f64 = 1.0;
 
+/// Max entity edges per shared entity during incremental build.
+/// Lowered from uncapped to 5 to prevent graph explosion on popular entities.
+/// SYNC: Python v3.4.59 lowered from 20 to 5 (_MAX_ENTITY_EDGES_PER_ENTITY).
+const MAX_ENTITY_EDGES_PER_ENTITY: usize = 5;
+
+/// Max causal edges per shared entity during incremental build.
+/// SYNC: Python v3.4.59 lowered from 20 to 5 (_MAX_CAUSAL_EDGES_PER_ENTITY).
+const MAX_CAUSAL_EDGES_PER_ENTITY: usize = 5;
+
+/// Max temporal edges per fact. Without this, 15K facts in a 1-week window
+/// produces O(n^2) = 225M bidirectional temporal edges.
+const MAX_TEMPORAL_EDGES_PER_FACT: usize = 10;
+
 /// Causal edge weight.
 /// SYNC: must match _CAUSAL_WEIGHT in Python encoding/graph_builder.py
 const CAUSAL_WEIGHT: f64 = 0.8;
@@ -102,29 +115,47 @@ impl GraphBuilder {
     }
 
     /// ENTITY edges: shared canonical entities between facts.
+    /// Capped to MAX_ENTITY_EDGES_PER_ENTITY per entity per fact to prevent explosion.
     fn build_entity_edges(&self, facts: &[AtomicFact]) -> Vec<GraphEdge> {
+        use std::collections::HashMap;
         let mut edges = Vec::new();
         let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
 
-        for i in 0..facts.len() {
-            for j in (i + 1)..facts.len() {
-                let has_shared = facts[i]
-                    .canonical_entities
-                    .iter()
-                    .any(|e| facts[j].canonical_entities.contains(e));
+        // Build entity -> fact indices map for efficient lookup
+        let mut entity_facts: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, fact) in facts.iter().enumerate() {
+            for entity in &fact.canonical_entities {
+                let lo = entity.to_lowercase();
+                entity_facts.entry(lo).or_default().push(i);
+            }
+        }
 
-                if has_shared {
-                    let pair = ordered_pair(&facts[i].fact_id, &facts[j].fact_id);
-                    if seen_pairs.insert(pair) {
-                        edges.push(GraphEdge {
-                            edge_id: new_id(),
-                            profile_id: self.profile_id.clone(),
-                            source_id: facts[i].fact_id.clone(),
-                            target_id: facts[j].fact_id.clone(),
-                            edge_type: EdgeType::Entity,
-                            weight: ENTITY_WEIGHT,
-                            created_at: now_iso(),
-                        });
+        // For each fact, connect to up to MAX_ENTITY_EDGES_PER_ENTITY others per shared entity
+        for (i, fact) in facts.iter().enumerate() {
+            for entity in &fact.canonical_entities {
+                let lo = entity.to_lowercase();
+                let mut count = 0usize;
+                if let Some(indices) = entity_facts.get(&lo) {
+                    for &j in indices {
+                        if count >= MAX_ENTITY_EDGES_PER_ENTITY {
+                            break;
+                        }
+                        if j <= i {
+                            continue;
+                        }
+                        let pair = ordered_pair(&facts[i].fact_id, &facts[j].fact_id);
+                        if seen_pairs.insert(pair) {
+                            edges.push(GraphEdge {
+                                edge_id: new_id(),
+                                profile_id: self.profile_id.clone(),
+                                source_id: facts[i].fact_id.clone(),
+                                target_id: facts[j].fact_id.clone(),
+                                edge_type: EdgeType::Entity,
+                                weight: ENTITY_WEIGHT,
+                                created_at: now_iso(),
+                            });
+                            count += 1;
+                        }
                     }
                 }
             }
@@ -134,19 +165,42 @@ impl GraphBuilder {
 
     /// TEMPORAL edges: bidirectional, exp-decay weight, 1-week window.
     ///
-    /// Facts close in time are inherently related by temporal proximity.
-    /// Shared entities boost weight but are not required.
+    /// Matches Python: requires shared canonical entities AND observation_date.
+    /// Without shared entities, no temporal edges are created (Python behavior).
+    /// Capped to MAX_TEMPORAL_EDGES_PER_FACT per fact.
     fn build_temporal_edges(&self, facts: &[AtomicFact]) -> Vec<GraphEdge> {
         let mut edges = Vec::new();
         let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
+        let mut per_fact_count: Vec<usize> = vec![0; facts.len()];
 
         for i in 0..facts.len() {
+            if per_fact_count[i] >= MAX_TEMPORAL_EDGES_PER_FACT {
+                continue;
+            }
+            if facts[i].canonical_entities.is_empty() {
+                continue;
+            }
             let date_i = match parse_fact_date(&facts[i]) {
                 Some(d) => d,
                 None => continue,
             };
 
             for j in (i + 1)..facts.len() {
+                if per_fact_count[i] >= MAX_TEMPORAL_EDGES_PER_FACT
+                    || per_fact_count[j] >= MAX_TEMPORAL_EDGES_PER_FACT
+                {
+                    continue;
+                }
+
+                // Require shared entity (matches Python _build_temporal_edges)
+                let has_shared_entity = facts[i]
+                    .canonical_entities
+                    .iter()
+                    .any(|e| facts[j].canonical_entities.contains(e));
+                if !has_shared_entity {
+                    continue;
+                }
+
                 let date_j = match parse_fact_date(&facts[j]) {
                     Some(d) => d,
                     None => continue,
@@ -155,22 +209,7 @@ impl GraphBuilder {
                 let delta_days = (date_i - date_j).num_days().unsigned_abs() as f64;
                 let delta_hours = delta_days * 24.0;
 
-                // Shared entities get full 1-week window
-                let has_shared_entity = !facts[i].canonical_entities.is_empty()
-                    && facts[i]
-                        .canonical_entities
-                        .iter()
-                        .any(|e| facts[j].canonical_entities.contains(e));
-
-                let same_session = !facts[i].session_id.is_empty()
-                    && facts[i].session_id == facts[j].session_id;
-
-                // Without shared entities: restrict to same session or same day
-                if !has_shared_entity {
-                    if !same_session && delta_hours > 24.0 {
-                        continue;
-                    }
-                } else if delta_hours > TEMPORAL_MAX_HOURS {
+                if delta_hours > TEMPORAL_MAX_HOURS {
                     continue;
                 }
 
@@ -180,12 +219,10 @@ impl GraphBuilder {
                 }
 
                 let base_weight = (-(delta_days / TEMPORAL_DECAY_DAYS)).exp().max(0.01);
-                let weight = if has_shared_entity {
-                    base_weight // full weight when entities match
-                } else {
-                    base_weight * 0.5 // half weight for pure temporal proximity
-                };
-                let weight = (weight * 10000.0).round() / 10000.0;
+                let weight = (base_weight * 10000.0).round() / 10000.0;
+
+                per_fact_count[i] += 1;
+                per_fact_count[j] += 1;
 
                 // Forward edge
                 edges.push(GraphEdge {
@@ -272,6 +309,7 @@ impl GraphBuilder {
     }
 
     /// Incremental entity edges: new-vs-existing and new-vs-new only.
+    /// Capped to MAX_ENTITY_EDGES_PER_ENTITY per shared entity to prevent explosion.
     fn build_entity_edges_incremental(
         &self,
         new_facts: &[AtomicFact],
@@ -280,25 +318,28 @@ impl GraphBuilder {
         let mut edges = Vec::new();
         let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
 
-        // New-vs-existing
+        // New-vs-existing (capped per entity)
         for new_f in new_facts {
-            for existing_f in existing_facts {
-                let has_shared = new_f
-                    .canonical_entities
-                    .iter()
-                    .any(|e| existing_f.canonical_entities.contains(e));
-                if has_shared {
-                    let pair = ordered_pair(&new_f.fact_id, &existing_f.fact_id);
-                    if seen_pairs.insert(pair) {
-                        edges.push(GraphEdge {
-                            edge_id: new_id(),
-                            profile_id: self.profile_id.clone(),
-                            source_id: new_f.fact_id.clone(),
-                            target_id: existing_f.fact_id.clone(),
-                            edge_type: EdgeType::Entity,
-                            weight: ENTITY_WEIGHT,
-                            created_at: now_iso(),
-                        });
+            for entity in &new_f.canonical_entities {
+                let mut count = 0usize;
+                for existing_f in existing_facts {
+                    if count >= MAX_ENTITY_EDGES_PER_ENTITY {
+                        break;
+                    }
+                    if existing_f.canonical_entities.contains(entity) {
+                        let pair = ordered_pair(&new_f.fact_id, &existing_f.fact_id);
+                        if seen_pairs.insert(pair) {
+                            edges.push(GraphEdge {
+                                edge_id: new_id(),
+                                profile_id: self.profile_id.clone(),
+                                source_id: new_f.fact_id.clone(),
+                                target_id: existing_f.fact_id.clone(),
+                                edge_type: EdgeType::Entity,
+                                weight: ENTITY_WEIGHT,
+                                created_at: now_iso(),
+                            });
+                            count += 1;
+                        }
                     }
                 }
             }
@@ -415,6 +456,7 @@ impl GraphBuilder {
     }
 
     /// Incremental causal edges: only where a new fact has causal markers.
+    /// Capped to MAX_CAUSAL_EDGES_PER_ENTITY per shared entity.
     fn build_causal_edges_incremental(
         &self,
         new_facts: &[AtomicFact],
@@ -431,7 +473,11 @@ impl GraphBuilder {
                 continue;
             }
 
+            let mut causal_count = 0usize;
             for target in &all_targets {
+                if causal_count >= MAX_CAUSAL_EDGES_PER_ENTITY {
+                    break;
+                }
                 if target.fact_id == new_f.fact_id {
                     continue;
                 }
@@ -469,6 +515,7 @@ impl GraphBuilder {
                     weight,
                     created_at: now_iso(),
                 });
+                causal_count += 1;
             }
         }
 

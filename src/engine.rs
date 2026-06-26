@@ -34,6 +34,7 @@ use crate::llm::LlmBackbone;
 use crate::models::*;
 use crate::retrieval;
 use crate::retrieval::agentic::{AgenticRetriever, RetrievalRound};
+use crate::retrieval::spreading_activation::UnifiedGraph;
 use crate::server::event_bus::{Event, EventBus};
 use crate::storage::database::DatabaseManager;
 
@@ -69,10 +70,11 @@ pub struct RecallResult {
 /// Unified memory engine - single orchestrator for all store/recall operations.
 ///
 /// Both CLI and MCP call into this. Matches Python's MemoryEngine (core/engine.py).
-/// Cached graph edges for spreading activation, invalidated when edge count changes.
+/// Cached adjacency graph for spreading activation, invalidated when edge count changes.
+/// V3.3.9: Caches the built UnifiedGraph (adjacency HashMap) instead of raw edge vectors.
+/// Avoids re-iterating 53M+ edges per recall call.
 struct EdgeCache {
-    graph_edges: Vec<GraphEdge>,
-    assoc_edges: Vec<AssociationEdge>,
+    graph: UnifiedGraph,
     edge_count: usize,
     profile_id: String,
 }
@@ -131,24 +133,31 @@ impl MemoryEngine {
         })
     }
 
-    /// Get cached graph edges, reloading only if edge count changed (v3.3.9).
-    fn cached_edges(&self) -> (Vec<GraphEdge>, Vec<AssociationEdge>) {
+    /// Ensure the adjacency graph cache is fresh, rebuilding if edge count changed.
+    /// V3.3.9: Builds UnifiedGraph once, reuses across recall calls.
+    fn ensure_graph_cache(&self) {
         let current_count = self.db.get_edge_count(&self.profile_id).unwrap_or(0) as usize;
         let mut cache = self.edge_cache.borrow_mut();
         if let Some(ref c) = *cache {
             if c.profile_id == self.profile_id && c.edge_count == current_count {
-                return (c.graph_edges.clone(), c.assoc_edges.clone());
+                return;
             }
         }
+        let t0 = std::time::Instant::now();
         let graph_edges = self.db.get_edges_by_profile(&self.profile_id).unwrap_or_default();
         let assoc_edges = self.db.get_all_association_edges(&self.profile_id).unwrap_or_default();
+        let graph = UnifiedGraph::build(&graph_edges, &assoc_edges);
+        debug!(
+            "Built adjacency graph cache: {} graph edges + {} assoc edges in {:.1}ms",
+            graph_edges.len(),
+            assoc_edges.len(),
+            t0.elapsed().as_secs_f64() * 1000.0,
+        );
         *cache = Some(EdgeCache {
-            graph_edges: graph_edges.clone(),
-            assoc_edges: assoc_edges.clone(),
+            graph,
             edge_count: current_count,
             profile_id: self.profile_id.clone(),
         });
-        (graph_edges, assoc_edges)
     }
 
     /// Invalidate the edge cache (call after storing new edges).
@@ -578,10 +587,12 @@ impl MemoryEngine {
                 rounds,
             })
         } else {
-            // Load edges for 5th channel (cached across recalls, v3.3.9)
-            let (graph_edges, assoc_edges) = self.cached_edges();
+            // V3.3.9: Use cached adjacency graph for spreading activation
+            self.ensure_graph_cache();
+            let cache = self.edge_cache.borrow();
+            let graph_ref = cache.as_ref().map(|c| &c.graph);
 
-            // Standard 5-channel retrieval
+            // Standard 6-channel retrieval
             let mut response = retrieval::engine::recall(
                 query,
                 &facts,
@@ -591,8 +602,7 @@ impl MemoryEngine {
                 self.config.math.fisher_temperature,
                 &self.config.math.fisher_mode,
                 None,
-                Some(&graph_edges),
-                Some(&assoc_edges),
+                graph_ref,
             );
 
             // v3.3.19: Heuristic query decomposition for Mode A (no LLM needed).
@@ -611,7 +621,7 @@ impl MemoryEngine {
                             query_embedding.as_deref(),
                             self.config.math.fisher_temperature,
                             &self.config.math.fisher_mode,
-                            None, Some(&graph_edges), Some(&assoc_edges),
+                            None, graph_ref,
                         );
                         for r in sub_resp.results {
                             let fid = r.fact.fact_id.clone();
